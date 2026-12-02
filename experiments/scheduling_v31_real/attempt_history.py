@@ -1,7 +1,7 @@
 """Shared real-workload training data and frozen forecasts for scheduling series."""
 from bisect import bisect_right
 import csv
-import fcntl
+from benchmark_locks import exclusive
 import hashlib
 import io
 import json
@@ -13,16 +13,19 @@ from functools import lru_cache
 from pathlib import Path
 from statistics import median
 
+from policy_catalog import CATALOG, MATRIX_SLOT_POLICIES
 from benchmark import HOST, REPO, predictor
 
 DATASET = REPO / "benchmarks/data/attempts.csv"
+BAND_BLOCKS = {"CpuBandsBlock10": 10, "CpuBandsBlock20Matrix": 20, "CpuBandsBlock20MatrixWait999": 20,
+               "CpuBandsBlock30Matrix": 30, "CpuBandsBlock60Matrix": 60}
 BASE = ("experiment_id attempt status host_id execution_duration_ms analysis_json algorithm max_steps "
         "total_memory_bytes memory_kind memory_bytes cpu_usage_percent sample_stale").split()
 CONTEXT = ("source dispatched_at_utc finished_at_utc run_id source_result manifest_sha256 pair task_id environment seed policy budget p "
            "worker_id worker_count arrival_index dispatch_index active_workers_before active_matrices_before "
-           "active_forests_before duration_class fifo_block_size matrix_cap no_wait_at_99 "
+           "active_forests_before duration_class fifo_block_size matrix_cap no_wait_at_99 band_gate_percent "
            "matrix_priority_bonus_ms effective_budget sampling_interval_s smoothing_window cpu_fallback cpu_measurement cpu_sample_age_s "
-           "predicted_ms dispatch_s completion_s").split()
+           "predicted_ms dispatch_s completion_s policy_label").split()
 
 
 def atomic_write(path, write):
@@ -46,7 +49,7 @@ def record(rows, dataset=None):
     dataset = dataset or DATASET
     dataset.parent.mkdir(parents=True, exist_ok=True)
     with dataset.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        exclusive(lock)
         fields = BASE + CONTEXT
         old = []
         if dataset.exists():
@@ -125,12 +128,12 @@ def scheduling_rows(raw, jobs, result, pair):
         decision = audit.get(seq, {})
         options = config.get("options", {})
         policy = raw["policy"]
-        block = {"CpuBandsBlock10": 10, "CpuBandsBlock20Matrix": 20}.get(policy)
+        block = BAND_BLOCKS.get(policy)
         origin = raw.get("startTicks")
         elapsed = (e["Ticks"]-origin)/raw["ticksPerSecond"] if origin is not None else None
         age = ((e["Ticks"] - sample["SampleTicks"]) / raw["ticksPerSecond"]
                if "SampleTicks" in sample and "ticksPerSecond" in raw else None)
-        measurement = "band_average" if cpu is not None else None
+        measurement = ("host_sample" if policy in MATRIX_SLOT_POLICIES else "band_average") if cpu is not None else None
         if not bands and timed_samples and elapsed is not None and decision.get("Fallback") is None:
             index_before = bisect_right(sample_times, elapsed)-1
             if index_before >= 0:
@@ -145,11 +148,13 @@ def scheduling_rows(raw, jobs, result, pair):
             status=r.get("Status", "Completed" if r else "Interrupted"), host_id=HOST,
             source_result=str(result), manifest_sha256=raw["manifestHash"], pair=pair,
             task_id=name, algorithm=alg, environment=env, max_steps=steps, seed=seed,
-            analysis_json=analysis_json(alg, env, steps, seed), policy=policy, budget=raw["budget"], p=j["P"],
+            analysis_json=analysis_json(alg, env, steps, seed), policy=policy,
+            policy_label=CATALOG.get((policy, raw.get("matrixCap"), bool(raw.get("noWaitAt99")))), budget=raw["budget"], p=j["P"],
             worker_id=worker, worker_count=len(raw["workers"]), arrival_index=j["ArrivalIndex"],
             dispatch_index=index, active_workers_before=len(active),
             active_matrices_before=sum(a=="numeric-matmul" for a in active.values()),
             active_forests_before=sum(a=="random-forest" for a in active.values()), duration_class=j.get("Group"),
+            band_gate_percent=raw.get("bandGatePercent", 99) if (policy.startswith("CpuBands") or policy in MATRIX_SLOT_POLICIES) and not raw.get("noWaitAt99") else None,
             fifo_block_size=block, matrix_cap=raw.get("matrixCap"), no_wait_at_99=int(raw.get("noWaitAt99", False)),
             matrix_priority_bonus_ms=raw.get("matrixPriorityBonusMs", 0) if alg=="numeric-matmul" and
                 (env, steps) in (("matrix-1536",945),("matrix-1600",900)) else 0,
@@ -163,11 +168,11 @@ def scheduling_rows(raw, jobs, result, pair):
         index += 1
 
 
-def freeze(path, solo, budget, dataset=None):
+def freeze(path, solo, budget, dataset=None, training_runs=None):
     """One snapshot per series and budget, shared by both arms and all repetitions."""
     dataset = dataset or DATASET
     with path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        exclusive(lock)
         if path.exists():
             return json.loads(path.read_text())["configurations"]
         # The CSV is atomically replaced. Hash and parse the same open version.
@@ -190,6 +195,8 @@ def freeze(path, solo, budget, dataset=None):
         for r in rows:
             if (r.get("source") != "scheduling" or r["status"] != "Completed" or r["host_id"] != HOST
                     or r["budget"] != str(budget) or r["p"] != "1" or r["worker_count"] != "10"):
+                continue
+            if training_runs is not None and r["run_id"] not in training_runs:
                 continue
             if not r["execution_duration_ms"] or float(r["execution_duration_ms"]) <= 0:
                 continue
@@ -218,11 +225,12 @@ def freeze(path, solo, budget, dataset=None):
 def recover_interrupted(directory, result, dataset=None):
     """Recover committed dispatches even when no normal arm report was produced."""
     import sqlite3
+    from contextlib import closing
     meta = json.loads((directory / "run.json").read_text())
     db_path = directory / "attempts.db"
     if not db_path.exists():
         return 0
-    with sqlite3.connect(db_path) as db:
+    with closing(sqlite3.connect(db_path)) as db:
         db.row_factory = sqlite3.Row
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "v2_events" not in tables:

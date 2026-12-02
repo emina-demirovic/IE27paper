@@ -32,6 +32,7 @@ internal sealed class CpuExperiment(CpuOptions options, CpuPolicy policy, Comple
         });
         if (hostBands)
         {
+            connection.CreateFunction("gate_sample_wait_ms", () => Sampler.EstimatedFreshSampleMs(policy.LogicalCpus));
             connection.CreateFunction("band_sample", () => decision.Value.Sample.Ticks);
             connection.CreateFunction("band_host", () => decision.Value.Sample.Fallback == null
                 ? decision.Value.Sample.SmoothedHostPercent : null);

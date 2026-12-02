@@ -18,9 +18,10 @@ import psutil
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 RUNNER = REPO / "experiments/scheduling_v1_real"
-PYTHON = Path.home() / "ie27-ml-env/bin/python"
+_worker = Path.home() / "ie27-ml-env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+PYTHON = Path(os.environ.get("IE27_WORKER_PYTHON") or (sys.executable if sys.prefix != sys.base_prefix or not _worker.exists() else _worker))
 DOTNET = Path(shutil.which("dotnet") or REPO.parent / ".dotnet/dotnet").resolve()
-HOST = "danilo-mac"
+HOST = os.environ.get("IE27_BENCH_HOST", "danilo-mac")
 sys.path.insert(0, str(REPO / "src/ML"))
 import runtime_predictor as predictor
 

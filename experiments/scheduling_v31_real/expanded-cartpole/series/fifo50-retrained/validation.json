@@ -1,0 +1,29 @@
+{
+  "dataset_sha256": "3878f2931510e3b51e4611c884f42484d9322c5e25941dc006d88cc152633273",
+  "dataset_rows": 8725,
+  "final_training_calibration_rows": 52,
+  "final_training_scheduling_rows": 7680,
+  "new_fifo_runs": 50,
+  "new_fifo_tasks": 6000,
+  "holdout": "FIFO repeats 41 through 50 of the same task order on danilo-mac; evaluation snapshot uses repeats 1 through 40 and prior eligible history",
+  "held_out_runs": 10,
+  "held_out_tasks": 1200,
+  "held_out_run_ids": [
+    "215a04f75dc8467b9723fd0159ac2d41",
+    "6515c8f54c704891b3167437b48ef8c4",
+    "65658076de704cc3978f721df5522130",
+    "67e58dd40990429fb0def9c3e1e5220f",
+    "68e8e7ff7f09495d94140c83c95dd0bf",
+    "9c1a75c2ae1c4654becea16092df8c3f",
+    "d82f780619a049b2aec6ca070b15e8fe",
+    "e036e1dcc9724fbdbf60bf05a7b0b176",
+    "f148a4a5ca044d6aa146d24319756fad",
+    "f9ba8834ccbe40dbb123722791a3ed81"
+  ],
+  "per_task_mae_seconds": {
+    "original_solo_predictions": 18.5943,
+    "pre_fifo50_history": 4.2472,
+    "history_including_first_40_runs": 3.8031
+  },
+  "final_snapshot": "predictions-b10-p1.json"
+}

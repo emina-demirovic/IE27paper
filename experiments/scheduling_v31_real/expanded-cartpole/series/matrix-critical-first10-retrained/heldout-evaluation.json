@@ -1,0 +1,64 @@
+{
+  "held_out_runs": 20,
+  "held_out_seeds": 10,
+  "old_training_runs": 165,
+  "new_training_runs": 288,
+  "mae_seconds": {
+    "all": {
+      "K": {
+        "old": 2.348347191666664,
+        "new": 2.2839965166666705
+      },
+      "at_dispatch_matrix_count": {
+        "old": 2.993876128435264,
+        "new": 2.948696245526464
+      },
+      "observed_exposure_mix": {
+        "old": 1.3515943086053104,
+        "new": 1.013811539931271
+      }
+    },
+    "q-learning-discrete": {
+      "K": {
+        "old": 0.030334749999999997,
+        "new": 0.029086624999999984
+      },
+      "at_dispatch_matrix_count": {
+        "old": 0.026982317568504204,
+        "new": 0.027229623993002227
+      },
+      "observed_exposure_mix": {
+        "old": 0.027001499843989814,
+        "new": 0.02716727585395734
+      }
+    },
+    "numeric-matmul": {
+      "K": {
+        "old": 5.411837479166659,
+        "new": 5.313561166666675
+      },
+      "at_dispatch_matrix_count": {
+        "old": 7.066866545667816,
+        "new": 7.037939356633403
+      },
+      "observed_exposure_mix": {
+        "old": 2.993002868227514,
+        "new": 2.2444164202223003
+      }
+    },
+    "random-forest": {
+      "K": {
+        "old": 0.4438631249999997,
+        "new": 0.3818868125000003
+      },
+      "at_dispatch_matrix_count": {
+        "old": 0.4043326166360795,
+        "new": 0.3201864451862475
+      },
+      "observed_exposure_mix": {
+        "old": 0.3724821533637642,
+        "new": 0.2765287916788981
+      }
+    }
+  }
+}

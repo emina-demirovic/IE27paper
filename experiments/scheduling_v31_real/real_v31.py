@@ -1,6 +1,6 @@
 """Compare fixed-budget FIFO with CPU-adaptive V3.1 on the expanded CartPole workload."""
 import argparse
-import fcntl
+from benchmark_locks import exclusive, writer_lock
 import hashlib
 import json
 import math
@@ -12,6 +12,9 @@ import uuid
 from datetime import datetime, timezone
 
 import attempt_history as history
+import matrix_lookahead
+import matrix_progress
+from policy_catalog import MATRIX_SLOT_POLICIES, core_matrix_slots
 import subprocess
 import sys
 
@@ -27,18 +30,22 @@ def matrix_config(job):
     return (job["Environment"], job["MaxSteps"])
 
 
-def family_candidate(pending, family, active, long_configs):
+def family_candidate(pending, family, active, long_configs, promote_last=False):
     candidates = [j for j in pending if j["Algorithm"] == family]
     if family != "numeric-matmul":
         return candidates[0]
+    if promote_last:
+        long_pending = [j for j in candidates if matrix_config(j) in long_configs]
+        if len(long_pending) == 1:
+            return long_pending[0]
     long_running = sum(j["Algorithm"] == family and matrix_config(j) in long_configs for j in active)
     if long_running < 2:
         return max(candidates, key=lambda j: j["K"])
     return next((j for j in candidates if matrix_config(j) not in long_configs), candidates[0])
 
 
-def band_target(load, no_wait_at_99=False):
-    if load is None or (load >= 99 and not no_wait_at_99):
+def band_target(load, no_wait_at_99=False, gate_percent=99):
+    if load is None or (not no_wait_at_99 and load >= gate_percent):
         return None
     if load < 60:
         return "long"
@@ -67,7 +74,7 @@ def band_waits(raw, job_count, capacity):
                 pct = sample["SmoothedHostPercent"]
                 if pct is None:
                     freshness += duration
-                elif pct >= 99 and not raw.get("noWaitAt99", False):
+                elif not raw.get("noWaitAt99", False) and pct >= raw.get("bandGatePercent", 99):
                     high += duration
                 freshness += tick - last - duration
         last = max(last, tick)
@@ -81,46 +88,90 @@ def band_waits(raw, job_count, capacity):
     return dict(wait_sample_s=freshness/frequency, wait_high_cpu_s=high/frequency)
 
 
-def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_wait_at_99=False):
+def balanced_matrix_groups(ranked, slots):
+    """Assign the largest remaining K to the lightest group that still has room."""
+    counts = [0] * ((len(ranked) + slots - 1) // slots)
+    totals = [0] * len(counts)
+    groups = {}
+    for job in ranked:
+        group = min((i for i, n in enumerate(counts) if n < slots), key=totals.__getitem__)
+        groups[job["TaskId"]] = group
+        counts[group] += 1
+        totals[group] += math.floor(job["K"] + 0.5)
+    return groups
+
+
+def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_wait_at_99=False, *, physical_fifo=False):
     if (raw["policy"], raw["budget"], raw["manifestHash"]) != (policy, budget, digest):
         raise ValueError("Saved execution does not match this manifest, policy or budget")
     if raw.get("noWaitAt99", False) != no_wait_at_99:
         raise ValueError("Saved execution used a different CPU admission threshold")
     if raw.get("matrixCap") != matrix_cap:
         raise ValueError("Saved execution used a different matrix limit")
+    if (physical_fifo or policy in ("MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast")) and len(set(raw["workers"])) != budget:
+        raise ValueError("Worker pool does not match the physical core budget")
     by_name = {j["TaskId"]: j for j in jobs}
     rows = raw["rows"]
     if len(rows) != len(jobs) or {r["Name"] for r in rows} != set(by_name):
         raise ValueError("Incomplete or duplicated results")
-    expected = jobs if policy in ("FIFO", "FamilyFIFO") else sorted(jobs, key=lambda j: (-j["K"], j["ArrivalIndex"]))
+    expected = jobs if policy in ("FIFO", "FIFOSoft7", "FamilyFIFO", "FamilyFIFOLastLong") else sorted(jobs, key=lambda j: (-j["K"], j["ArrivalIndex"]))
     ranked_matrices = sorted((j for j in jobs if j["Algorithm"] == "numeric-matmul"),
                              key=lambda j: (-j["K"], j["ArrivalIndex"]))
     long_configs = set(list(dict.fromkeys(matrix_config(j) for j in ranked_matrices))[:2])
-    bands = policy in ("CpuBands", "CpuBandsBlock10", "CpuBandsBlock20Matrix")
-    block_size = {"CpuBandsBlock10": 10, "CpuBandsBlock20Matrix": 20}.get(policy)
+    block_size = history.BAND_BLOCKS.get(policy)
+    bands = policy == "CpuBands" or block_size is not None
+    gate_percent = 99.9 if policy == "CpuBandsBlock20MatrixWait999" else 99
+    if bands and not no_wait_at_99 and raw.get("bandGatePercent", 99) != gate_percent:
+        raise ValueError("Saved execution used a different CPU gate")
     bonus_ms = raw.get("matrixPriorityBonusMs", 0)
-    if bonus_ms != (3000 if policy == "CpuBandsBlock20Matrix" else 0):
+    if bonus_ms != (3000 if (block_size or 0) >= 20 else 0):
         raise ValueError("Unexpected matrix priority bonus")
     priority_k = {j["TaskId"]: j["K"] for j in jobs}
     for j in jobs:
         if j["Algorithm"] == "numeric-matmul" and matrix_config(j) in (("matrix-1536", 945), ("matrix-1600", 900)):
             priority_k[j["TaskId"]] += bonus_ms
-    plain_fifo = policy == "FIFO" and jobs[0].get("Group") is not None
+    without_sampler = policy in ("LPT", "LPT-KP", "MatrixLookahead", "MatrixProgress", "FIFOSoft7") or (policy == "FIFO" and jobs[0].get("Group") is not None)
     cpu = raw["cpu"]
-    if plain_fifo and cpu is not None:
-        raise ValueError("Expected FIFO with CPU sampling disabled")
-    if bands:
+    if without_sampler and cpu is not None:
+        raise ValueError("Expected CPU sampling to be disabled")
+    matrix_pairs = policy in MATRIX_SLOT_POLICIES
+    if matrix_pairs:
+        elastic = policy in ("MatrixElastic7", "MatrixEarly8", "MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast")
+        base_slots = {"MatrixPairs4": 4, "MatrixBalance6": 6, "MatrixElastic7": 7, "MatrixEarly8": 8,
+                      "MatrixElasticCores": core_matrix_slots(budget), "MatrixAllGroups": core_matrix_slots(budget), "MatrixNextGroup": core_matrix_slots(budget), "MatrixCriticalFinish": core_matrix_slots(budget), "MatrixGateForecast": core_matrix_slots(budget)}[policy]
+        if (matrix_cap != (None if elastic else base_slots) or raw.get("bandGatePercent") != 100
+                or (elastic and raw.get("matrixBaseSlots") != base_slots)):
+            raise ValueError("Wrong matrix cap or CPU gate")
+        if policy != "MatrixPairs4":
+            groups = balanced_matrix_groups(ranked_matrices, base_slots)
+            sizes = {j["TaskId"]: math.floor(j["K"] + 0.5) for j in ranked_matrices}
+            total_k = sum(sizes.values())
+            early = set()
+            if policy == "MatrixEarly8":
+                early = {j["TaskId"] for j in ranked_matrices[:(len(ranked_matrices) + 7) // 8]}
+        else:
+            remaining = list(ranked_matrices)
+            matrix_order = []
+            while remaining:
+                matrix_order.append(remaining.pop(0))
+                if remaining:
+                    matrix_order.append(remaining.pop())
+        gated_starts = 0
+        matrix_starts = 0
+        previous_dispatch = 0
+    if bands or matrix_pairs:
         opts = raw["cpu"]["options"]
-        if (opts["Interval"], opts["Window"], opts["HostOnly"], opts["Stale"]) != (0.05, 4, True, 0.25):
+        if (opts["Interval"], opts["Window"], opts["HostOnly"], opts["Stale"]) != (0.05, 1 if matrix_pairs else 4, True, 0.25):
             raise ValueError("Unexpected CPU sampling settings")
-        expected = jobs  # FIFO order for ties and exhausted classes
+        if bands:
+            expected = jobs  # FIFO order for ties and exhausted classes
         samples = {}
         recent = []
         for sample in raw["cpu"]["samples"]:
             pct = sample["HostPercent"]
-            recent = (recent + [pct])[-4:] if pct is not None else []
+            recent = (recent + [pct])[-opts["Window"]:] if pct is not None else []
             smooth = sample["SmoothedHostPercent"]
-            if (smooth is None) != (len(recent) < 4) or (
+            if (smooth is None) != (len(recent) < opts["Window"]) or (
                     smooth is not None and not math.isclose(smooth, statistics.mean(recent), abs_tol=1e-9)):
                 raise ValueError("Incorrect rolling host CPU average")
             samples[sample["Ticks"]] = smooth
@@ -129,22 +180,92 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
     pending = list(expected)
     matrix_active = 0
     matrix_peak = 0
-    audit = {} if plain_fifo else {r["Seq"]: r for r in cpu["dispatch"]}
+    audit = {} if without_sampler else {r["Seq"]: r for r in cpu["dispatch"]}
     active = {}
+    forecasts = {}
+    progress = {}
+    last_tick = raw.get("startTicks", 0)
     starts = 0
+    gate_delay = 0
+    observed_waits = []
+    accumulated_wait = 0.0
+    if policy == "MatrixGateForecast":
+        sample_waits = raw["gateSampleWaitMs"]
+        if len(sample_waits) != len(raw["events"]) or any(not math.isfinite(v) or v <= 0 for v in sample_waits):
+            raise ValueError("Invalid gate observations")
+        interval_ms = opts["Interval"] * 1000
+    promotions = 0
     peak = 0
     for seq, e in enumerate(raw["events"], 1):
         name, worker = e["Task"], e["Worker"]
         if worker not in raw["workers"] or e["Attempt"] != 1:
             raise ValueError("Unexpected worker or attempt")
         is_matrix = by_name[name]["Algorithm"] == "numeric-matmul"
+        if policy == "MatrixGateForecast":
+            gate_delay = max(sample_waits[seq-2] if seq > 1 else interval_ms,
+                             statistics.mean(observed_waits) if observed_waits else 0)
+            gated = matrix_active >= base_slots or matrix_starts == len(ranked_matrices)
+            if seq > 1 and gated and len(active) < budget:
+                accumulated_wait += (e["Ticks"] - last_tick) * 1000 / raw["ticksPerSecond"]
+            if e["Delta"] == 1:
+                if gated and seq > 1:
+                    observed_waits.append(accumulated_wait)
+                    observed_waits = observed_waits[-budget:]
+                accumulated_wait = 0.0
         if e["Delta"] == 1:
-            limit = budget if plain_fifo else audit[seq]["Effective"]
+            limit = budget if without_sampler else audit[seq]["Effective"]
+            if policy == "LPT":
+                limit = len(raw["workers"])
             eligible = next((j for j in pending if matrix_cap is None or matrix_active < matrix_cap
                              or j["Algorithm"] != "numeric-matmul"), None)
-            if policy == "FamilyFIFO":
+            if matrix_pairs:
+                other = next((j for j in pending if j["Algorithm"] != "numeric-matmul"), None)
+                base_start = matrix_active < base_slots and matrix_starts < len(ranked_matrices)
+                if base_start or (elastic and other is None):
+                    if policy != "MatrixPairs4":
+                        active_k = sum(sizes.get(n, 0) for n in active.values())
+                        free = max(1, base_slots - matrix_active)
+                        target_n = (matrix_active + free) * total_k
+                        # pending is already ordered by descending K, then arrival for ties.
+                        candidates = [j for j in pending if j["TaskId"] in groups]
+                        leaders = [j for j in candidates if j["TaskId"] in early]
+                        regular = [j for j in candidates if j["TaskId"] not in early]
+                        if leaders and (matrix_starts % 4 == 0 or not regular):
+                            eligible = leaders[0]
+                        else:
+                            eligible = min(regular, key=lambda j: (groups[j["TaskId"]], abs(len(sizes) *
+                                           (active_k + free * sizes[j["TaskId"]]) - target_n)))
+                    else:
+                        eligible = matrix_order[matrix_starts]
+                    if policy in ("MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast"):
+                        baseline = eligible
+                        eligible = matrix_progress.choose_group(pending, progress, budget, base_slots, groups,
+                                                                sizes, total_k, baseline, critical=policy in ("MatrixCriticalFinish", "MatrixGateForecast"), delay_ms=gate_delay,
+                                                                all_groups=(policy == "MatrixAllGroups"))
+                        promotions += eligible is not baseline
+                    matrix_starts += 1
+                else:
+                    eligible = other
+                if not base_start:
+                    gated_starts += 1
+                    record = band_log.get(seq, {})
+                    tick, pct = record.get("SampleTicks", 0), record.get("HostPercent")
+                    if (not previous_dispatch < tick <= e["Ticks"] or pct is None or not 0 <= pct < 100
+                            or samples.get(tick) != pct or audit[seq]["Fallback"] is not None):
+                        raise ValueError("Extra dispatch requires a fresh host CPU reading below 100%")
+                previous_dispatch = e["Ticks"]
+            if policy == "FIFOSoft7" and matrix_active >= 7:
+                eligible = next((j for j in pending if j["Algorithm"] != "numeric-matmul"), eligible)
+            if policy == "MatrixProgress":
+                eligible = matrix_progress.choose(pending, progress, budget)
+            if policy == "MatrixLookahead":
+                slots = [(max(1, cost - (last_tick - tick) * 1000 / raw["ticksPerSecond"]), matrix)
+                         for tick, cost, matrix in forecasts.values()]
+                eligible = matrix_lookahead.choose(pending, slots, budget)
+                forecasts[worker] = (e["Ticks"], by_name[name]["DurationByMatrices"][matrix_active], is_matrix)
+            if policy in ("FamilyFIFO", "FamilyFIFOLastLong"):
                 eligible = family_candidate(pending, jobs[starts]["Algorithm"], (by_name[n] for n in active.values()),
-                                            long_configs)
+                                            long_configs, promote_last=policy == "FamilyFIFOLastLong")
             if bands:
                 record = band_log[seq]
                 tick, pct = record["SampleTicks"], record["HostPercent"]
@@ -153,7 +274,7 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
                 expected_pct = samples[tick] if audit[seq]["Fallback"] is None else None
                 if pct != expected_pct:
                     raise ValueError("CPU decision differs from its sampled load")
-                target = band_target(pct, no_wait_at_99)
+                target = band_target(pct, no_wait_at_99, gate_percent)
                 if target is None and active:
                     raise ValueError("Dispatch during high or unavailable CPU while a worker was active")
                 candidates = pending
@@ -162,10 +283,10 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
                 eligible = max((j for j in candidates if j["Group"] == target),
                                key=lambda j: priority_k[j["TaskId"]], default=candidates[0])
                 last_sample = tick
-            if (bands or policy in ("FIFO", "FamilyFIFO")) and limit != budget:
+            if (bands or matrix_pairs or policy in ("FIFO", "FIFOSoft7", "FamilyFIFO", "FamilyFIFOLastLong")) and limit != budget:
                 raise ValueError("Unexpected adaptive budget in fixed-budget run")
             if (eligible is None or eligible["TaskId"] != name or worker in active or
-                    not 1 <= limit <= budget or len(active) + 1 > limit):
+                    limit < 1 or (policy != "LPT" and limit > budget) or len(active) + 1 > limit):
                 raise ValueError(f"Invalid dispatch order or P=1 reservation for {name}")
             pending.remove(eligible)
             active[worker] = name
@@ -177,15 +298,33 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
             if e["Delta"] != -1 or active.pop(worker, None) != name:
                 raise ValueError(f"Incorrect release for {name}")
             matrix_active -= is_matrix
-    if pending or active or matrix_active or starts != len(rows) or (not plain_fifo and len(audit) != starts):
+            forecasts.pop(worker, None)
+        if policy in ("MatrixProgress", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast"):
+            elapsed = (e["Ticks"] - last_tick) * 1000 / raw["ticksPerSecond"]
+            matrix_progress.advance(progress, elapsed)
+            if e["Delta"] == 1:
+                progress[name] = (by_name[name], 1.0)
+            else:
+                del progress[name]
+        last_tick = e["Ticks"]
+    if matrix_pairs and len(band_log) != gated_starts:
+        raise ValueError("Unexpected number of CPU-gated dispatches")
+    if pending or active or matrix_active or starts != len(rows) or (not without_sampler and len(audit) != starts):
         raise ValueError("Incomplete reservation ledger")
     errors = []
     for r in rows:
         name = r["Name"]
-        if r["metrics"] != references[name.rsplit("-",1)[0]]["metrics"]:
-            raise ValueError(f"Workload result differs for {name}")
+        if references is not None:
+            actual = dict(r["metrics"])
+            expected = references[name.rsplit("-", 1)[0]]["metrics"]
+            # BLAS implementations can sum a dot product in different orders.
+            if by_name[name]["Algorithm"] == "numeric-matmul" and math.isclose(
+                    actual["checksum"], expected["checksum"], rel_tol=1e-12):
+                actual["checksum"] = expected["checksum"]
+            if actual != expected:
+                raise ValueError(f"Workload result differs for {name}")
         errors.append(abs(by_name[name]["K"] - r["ExecutionDurationMs"]) / 1000)
-    usable = None if plain_fifo else sum(r["Fallback"] is None for r in audit.values())
+    usable = None if without_sampler else sum(r["Fallback"] is None for r in audit.values())
     makespan = max(r["completion"] for r in rows)
     timing = {}
     if "startTicks" in raw:
@@ -195,64 +334,75 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
         last_t = 0.0
         area = 0.0
         count = 0
+        matrices = 0
+        high_matrix_s = 0.0
         for e in raw["events"]:
             t = min(makespan, (e["Ticks"] - raw["startTicks"]) / raw["ticksPerSecond"])
+            if matrices >= 8:
+                high_matrix_s += t - last_t
+            if by_name[e["Task"]]["Algorithm"] == "numeric-matmul":
+                matrices += e["Delta"]
             area += count * (t - last_t)
             last_t = t
             count += e["Delta"]
-        timing = dict(tail_s=makespan-last_s, mean_active_workers=area/makespan)
+        timing = dict(tail_s=makespan-last_s, mean_active_workers=area/makespan, matrices_8plus_s=high_matrix_s)
     if bands:
         if len(band_log) != starts:
             raise ValueError("Incomplete CPU band decisions")
         timing.update(band_waits(raw, len(jobs), min(budget, len(raw["workers"]))))
-    elif plain_fifo:
-        timing.update(wait_sample_s=0.0, wait_high_cpu_s=0.0)  # FIFO has no CPU gate
-    high_dispatches = sum(d["HostPercent"] is not None and d["HostPercent"] >= 99
+    elif without_sampler:
+        timing.update(wait_sample_s=0.0, wait_high_cpu_s=0.0)  # These policies never wait on CPU readings
+    high_dispatches = sum(d["HostPercent"] is not None and d["HostPercent"] >= gate_percent
                           for d in band_log.values()) if bands else None
+    if policy in ("MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast"):
+        timing["group_promotions"] = promotions
     return dict(**timing, high_cpu_dispatches=high_dispatches, makespan_s=makespan, mae_s=statistics.mean(errors),
                 dispatches=starts, valid_cpu_dispatches=usable, peak_reserved_p=peak,
-                deferred_decisions=0 if plain_fifo else len(cpu["deferred"]), peak_active_matrices=matrix_peak)
+                deferred_decisions=0 if without_sampler else len(cpu["deferred"]), peak_active_matrices=matrix_peak)
 
 
 def flush_pending(directory):
     """Replay a stopped runner; a surviving worker process holds the same lock."""
-    with (directory / "writer.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False
-        meta_path = directory / "run.json"
-        if meta_path.exists():
-            meta = read(meta_path)
-            final = directory.parent / meta["result_name"]
-            raw = read(final) if final.exists() else {}
-            if raw.get("runId") == meta["runId"]:
-                history.record(history.scheduling_rows(raw, meta["jobs"], final, meta["pair"]))
-            else:
-                history.recover_interrupted(directory, final)
-        shutil.rmtree(directory)
-        return True
+    try:
+        with writer_lock(directory / "writer.lock"):
+            meta_path = directory / "run.json"
+            if meta_path.exists():
+                meta = read(meta_path)
+                final = directory.parent / meta["result_name"]
+                raw = read(final) if final.exists() else {}
+                if raw.get("runId") == meta["runId"]:
+                    history.record(history.scheduling_rows(raw, meta["jobs"], final, meta["pair"]))
+                else:
+                    history.recover_interrupted(directory, final)
+    except BlockingIOError:
+        return False
+    shutil.rmtree(directory)
+    return True
 
 
 def recover_series(series_root):
     for folder in {p.parent for p in series_root.glob("*/*/.*.pending")}:
         with (folder / ".run.lock").open("a") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                exclusive(lock, blocking=False)
             except BlockingIOError:
                 continue
             for directory in folder.glob(".*.pending"):
                 flush_pending(directory)
 
 
-def run_arm(out, path, jobs, policy, budget, refs, matrix_cap=None, no_wait_at_99=False):
+def arm_filename(path, policy, matrix_cap=None, no_wait_at_99=False, plain_fifo=False):
     suffix = f"-m{matrix_cap}" if matrix_cap is not None else ""
-    plain_fifo = policy == "FIFO" and jobs[0].get("Group") is not None
     if no_wait_at_99:
         suffix = "-no-wait-99"
     if plain_fifo:
         suffix = "-no-cpu"
-    final = out / f"{path.stem}-{policy}{suffix}.json"
+    return f"{path.stem}-{policy}{suffix}.json"
+
+
+def run_arm(out, path, jobs, policy, budget, refs, matrix_cap=None, no_wait_at_99=False, *, physical_fifo=False):
+    plain_fifo = policy == "FIFO" and jobs[0].get("Group") is not None
+    final = out / arm_filename(path, policy, matrix_cap, no_wait_at_99, plain_fifo)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     pair = int(path.stem[1:]) if re.fullmatch(r"r[0-9]+", path.stem) else None
     for directory in sorted(out.glob(f".{final.stem}-*.pending")):
@@ -260,7 +410,7 @@ def run_arm(out, path, jobs, policy, budget, refs, matrix_cap=None, no_wait_at_9
             raise RuntimeError(f"Runner still active in {directory}")
     if final.exists():
         raw = read(final)
-        stats = validate(raw, jobs, digest, policy, budget, refs, matrix_cap, no_wait_at_99)
+        stats = validate(raw, jobs, digest, policy, budget, refs, matrix_cap, no_wait_at_99, physical_fifo=physical_fifo)
         history.record(history.scheduling_rows(raw, jobs, final, pair))
     else:
         run_id = uuid.uuid4().hex
@@ -268,32 +418,34 @@ def run_arm(out, path, jobs, policy, budget, refs, matrix_cap=None, no_wait_at_9
         directory.mkdir()
         temp = directory / "result.json"
         bands = policy.startswith("CpuBands")
-        options = {} if plain_fifo else dict(Interval=0.05 if bands else 1, Window=4 if bands else 3)
+        options = {} if plain_fifo or policy in ("LPT", "LPT-KP", "MatrixLookahead", "MatrixProgress", "FIFOSoft7") else dict(Interval=0.05 if bands else 1, Window=4 if bands else 3)
+        if policy in MATRIX_SLOT_POLICIES:
+            options = dict(Interval=0.05, Window=1)
         meta = dict(runId=run_id, result_name=final.name, policy=policy, pair=pair, jobs=jobs, budget=budget, matrixCap=matrix_cap,
-                    noWaitAt99=no_wait_at_99, manifestHash=digest, workers=list(range(10)), options=options,
-                    matrixPriorityBonusMs=3000 if policy=="CpuBandsBlock20Matrix" else 0)
-        with (directory / "writer.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+                    noWaitAt99=no_wait_at_99, manifestHash=digest, workers=list(range(budget if physical_fifo or policy in ("MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast") else 10)), options=options,
+                    bandGatePercent=100 if policy in MATRIX_SLOT_POLICIES else None if no_wait_at_99 else (99.9 if policy == "CpuBandsBlock20MatrixWait999" else 99),
+                    matrixPriorityBonusMs=3000 if history.BAND_BLOCKS.get(policy, 0) >= 20 else 0)
+        with writer_lock(directory / "writer.lock") as inherit:
             history.atomic_write(directory / "run.json", lambda f: json.dump(meta, f))
             try:
                 subprocess.run([str(DOTNET), str(DLL), str(path), policy, str(temp), str(PYTHON),
-                                str(budget), str(os.sysconf("SC_NPROCESSORS_ONLN")),
+                                str(budget), str(os.cpu_count() or 1),
                                 *([str(matrix_cap)] if matrix_cap is not None else []),
                                 *(["--no-cpu-sampling"] if plain_fifo else []),
-                                *(["--no-wait-99"] if no_wait_at_99 else [])],
+                                *(["--no-wait-99"] if no_wait_at_99 else []),
+                                *(["--physical-core-workers"] if physical_fifo else [])],
                                env=dict(ENV, IE27_RUN_ID=run_id, IE27_ATTEMPT_DB=str(directory/"attempts.db")),
-                               cwd=RUNNER, check=True, timeout=1950, pass_fds=(lock.fileno(),))
+                               cwd=RUNNER, check=True, timeout=1950, **inherit)
                 raw = read(temp)
-                stats = validate(raw, jobs, digest, policy, budget, refs, matrix_cap, no_wait_at_99)
+                stats = validate(raw, jobs, digest, policy, budget, refs, matrix_cap, no_wait_at_99, physical_fifo=physical_fifo)
             except BaseException:
                 history.recover_interrupted(directory, final)
-                shutil.rmtree(directory)
                 raise
             temp.replace(final)
             history.record(history.scheduling_rows(raw, jobs, final, pair))
-            shutil.rmtree(directory)
+        shutil.rmtree(directory)
     if policy == "V31" and stats["valid_cpu_dispatches"] == 0:
-        print("Upozorenje: V3.1 je koristio rezervni budžet pri svakoj dodeli; CPU telemetrija nije bila dostupna.")
+        print("Upozorenje: V3.1 (04) je koristio rezervni budžet pri svakoj dodeli; CPU telemetrija nije bila dostupna.")
     return stats
 
 
@@ -310,7 +462,8 @@ def compare_matrix_cap(out, args, refs):
                 raise FileNotFoundError(f"Missing baseline for {path.name}: {saved}")
             baseline[policy] = validate(read(saved), jobs, hashlib.sha256(path.read_bytes()).hexdigest(),
                                         policy, args.budget, refs)
-        print(f"Par {i}/{args.pairs}: V3.1, najviše {args.matrix_cap} aktivnih matrica", flush=True)
+        cap_label = history.CATALOG.get(("V31", args.matrix_cap, False), f"V3.1 (04), cap {args.matrix_cap}")
+        print(f"Par {i}/{args.pairs}: {cap_label}", flush=True)
         limited = run_arm(out, path, jobs, "V31", args.budget, refs, args.matrix_cap)
         elapsed = limited["makespan_s"]
         row = dict(pair=i, limited_s=elapsed, limited_mae_s=limited["mae_s"],
@@ -324,7 +477,7 @@ def compare_matrix_cap(out, args, refs):
                         f"reduction_vs_{prefix}_pct": 100 * (original - elapsed) / original})
         pairs.append(row)
         write_table(out / f"{name}.csv", pairs)
-        print(f"Limit {elapsed:.2f} s, V3.1 {row['v31_s']:.2f} s, FIFO {row['fifo_s']:.2f} s, "
+        print(f"Limit {elapsed:.2f} s, V3.1 (04) {row['v31_s']:.2f} s, FIFO (01) {row['fifo_s']:.2f} s, "
               f"MAE {row['limited_mae_s']:.2f} s, maksimum matrica {row['peak_matrices']}", flush=True)
     for baseline_name in ("v31", "fifo"):
         change = statistics.median(r[f"reduction_vs_{baseline_name}_pct"] for r in pairs)
@@ -378,11 +531,11 @@ def main():
     out.mkdir(exist_ok=True)
     with (out / ".run.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            exclusive(lock, blocking=False)
         except BlockingIOError:
             parser.exit(1, f"Test already running in {out}\n")
         with (WITH_CARTPOLE / ".calibration.lock").open("a") as calibration_lock:
-            fcntl.flock(calibration_lock, fcntl.LOCK_EX)
+            exclusive(calibration_lock)
             subprocess.run([sys.executable, "-B", str(ROOT / "expanded_calibration.py")], check=True)
         solo = read(WITH_CARTPOLE / "predictions.json")
         configs = history.freeze(series_dir / f"predictions-b{args.budget}-p1.json", solo, args.budget)
@@ -390,17 +543,15 @@ def main():
         refs = {c["config"]:read(WITH_CARTPOLE / f"reference-{c['config']}.json") for c in configs}
         solo_mae = statistics.mean(abs(c["solo_predicted_ms"]-refs[c["config"]]["duration_ms"]) / 1000 for c in configs)
         challenger = "FamilyFIFO" if args.family_fifo else "V31"
-        label = "FIFO sa prioritetom za duge matrice" if args.family_fifo else "V3.1"
         prefix = "family_fifo" if args.family_fifo else "v31"
         if args.cpu_bands:
-            challenger, label, prefix = "CpuBands", "CPU po zonama", "cpu_bands"
+            challenger, prefix = "CpuBands", "cpu_bands"
         if args.cpu_bands_block10:
-            challenger, label, prefix = "CpuBandsBlock10", "CPU po zonama u FIFO grupama od 10", "cpu_bands_block10"
+            challenger, prefix = "CpuBandsBlock10", "cpu_bands_block10"
         if args.cpu_bands_block20_matrix:
             challenger = "CpuBandsBlock20Matrix"
-            label, prefix = "CPU grupe od 20, bonus matricama +3 s", "cpu_bands_block20_matrix"
-        if args.no_wait_99:
-            label += ", bez čekanja na 99%"
+            prefix = "cpu_bands_block20_matrix"
+        label = history.CATALOG[challenger, None, args.no_wait_99]
         groups = {c["config"]: c["group"] for c in configs}
         pairs, runs = [], []
         print("Rezultati:", out, flush=True)
@@ -442,10 +593,11 @@ def main():
             for policy in order:
                 source = fifo_source if policy == "FIFO" else out
                 note = " (prethodno merenje)" if source != out else ""
-                print(f"Par {i}/{args.pairs}: {policy}{note}",flush=True)
+                policy_label = "FIFO (01)" if policy == "FIFO" else label
+                print(f"Par {i}/{args.pairs}: {policy_label}{note}",flush=True)
                 result[policy] = run_arm(source, path, jobs, policy, args.budget, refs,
                                          no_wait_at_99=args.no_wait_99 and policy == challenger)
-                runs.append(dict(pair=i,policy=policy,**result[policy]))
+                runs.append(dict(pair=i,policy=policy,policy_label=policy_label,**result[policy]))
                 write_table(out / f"runs-{args.pairs}.csv", runs)
             fifo = result["FIFO"]["makespan_s"]
             candidate = result[challenger]["makespan_s"]
@@ -468,7 +620,7 @@ def main():
                 print(f"Čekanje na CPU uzorak {row['wait_sample_s']:.2f} s, "
                       f"na pad CPU ispod 99% {row['wait_high_cpu_s']:.2f} s", flush=True)
             if blocked_bands:
-                print(f"Od poslednje dodele do kraja: FIFO {row['fifo_tail_s']:.2f} s, "
+                print(f"Od poslednje dodele do kraja: FIFO (01) {row['fifo_tail_s']:.2f} s, "
                       f"CPU grupe {row[prefix+'_tail_s']:.2f} s", flush=True)
             if args.no_wait_99:
                 saved = gated["makespan_s"] - candidate
@@ -480,7 +632,7 @@ def main():
                       f"dodela pri CPU ≥99%: {row['high_cpu_dispatches']}", flush=True)
             pairs.append(row)
             write_table(out / f"pairs-{args.pairs}.csv", pairs)
-            print(f"FIFO {fifo:.2f} s, {label} {candidate:.2f} s, ušteda {pct:+.2f}%",flush=True)
+            print(f"FIFO (01) {fifo:.2f} s, {label} {candidate:.2f} s, ušteda {pct:+.2f}%",flush=True)
         if args.matrix_cap is not None:
             compare_matrix_cap(out, args, refs)
             return
@@ -497,8 +649,8 @@ def main():
             summary["median_reduction_vs_wait_pct"] = statistics.median(r["reduction_vs_wait_pct"] for r in pairs)
             print(f"Medijana uštede prema politici sa čekanjem: {summary['median_reduction_vs_wait_pct']:+.2f}%")
         save(out / f"summary-{args.pairs}.json", summary)
-        print(f"Medijana uštede prema FIFO: {summary['median_paired_reduction_pct']:+.2f}%")
-        print(f"MAE (sekunde): pojedinačno {solo_mae:.2f}, pod FIFO {summary['fifo_execution_mae_s']:.2f}, "
+        print(f"Medijana uštede prema FIFO (01): {summary['median_paired_reduction_pct']:+.2f}%")
+        print(f"MAE (sekunde): pojedinačno {solo_mae:.2f}, pod FIFO (01) {summary['fifo_execution_mae_s']:.2f}, "
               f"pod {label}: {summary[prefix+'_execution_mae_s']:.2f}")
         print(f"{label}, validna CPU telemetrija: {summary[prefix+'_valid_cpu_dispatches']}/{summary[prefix+'_total_dispatches']}")
 

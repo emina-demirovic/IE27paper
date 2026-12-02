@@ -73,3 +73,21 @@ int v31_counters(int load_pid, double *host, double *work, double *load) {
     }
     return -1;
 }
+
+// Match macOS psutil's available-memory convention: free plus inactive pages.
+#include <sys/sysctl.h>
+int v31_host_memory(uint64_t *total, uint64_t *available) {
+    size_t size = sizeof(*total);
+    if (sysctlbyname("hw.memsize", total, &size, NULL, 0) || !*total) return -1;
+    mach_port_t host = mach_host_self();
+    vm_statistics64_data_t stats;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    vm_size_t page_size;
+    kern_return_t result = host_page_size(host, &page_size);
+    if (result == KERN_SUCCESS)
+        result = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&stats, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (result != KERN_SUCCESS) return -1;
+    *available = ((uint64_t)stats.free_count + stats.inactive_count) * page_size;
+    return *available <= *total ? 0 : -1;
+}

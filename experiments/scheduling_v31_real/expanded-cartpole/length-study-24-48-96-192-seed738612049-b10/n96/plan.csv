@@ -1,0 +1,8 @@
+size,round,scenario,shuffle_seed,manifest,forecast_rank,fifo_forecast_s,order
+96,0,warmup,163529773318709,warmup.json,,,MatrixNextGroup (23) / MatrixAllGroups (23b) / FIFO (01)
+96,1,unfavorable,19737565956098,r01.json,95,305.6668758257985,MatrixNextGroup (23) / MatrixAllGroups (23b) / FIFO (01)
+96,2,unfavorable,186736530842663,r02.json,97,310.6306296134643,FIFO (01) / MatrixAllGroups (23b) / MatrixNextGroup (23)
+96,3,neutral,153829486341353,r03.json,52,253.34448712048302,FIFO (01) / MatrixNextGroup (23) / MatrixAllGroups (23b)
+96,4,neutral,158589760022132,r04.json,53,253.63973829759112,MatrixAllGroups (23b) / MatrixNextGroup (23) / FIFO (01)
+96,5,favorable,103871563340555,r05.json,4,219.15307548118463,MatrixNextGroup (23) / FIFO (01) / MatrixAllGroups (23b)
+96,6,favorable,90214458410314,r06.json,7,222.5015717860956,MatrixAllGroups (23b) / FIFO (01) / MatrixNextGroup (23)

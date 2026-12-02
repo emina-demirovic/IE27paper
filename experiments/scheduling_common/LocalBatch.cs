@@ -59,7 +59,8 @@ internal static class LocalBatch
         IPendingExperimentPolicy policy, CompletionClock clock, bool inProcess, TimeSpan deadline,
         Func<HttpClient, IServiceProvider, string[], Task<T>> export, CancellationToken token,
         Action<IServiceCollection>? configure = null, Action<IServiceProvider>? prepare = null,
-        Func<CancellationToken, Task>? warmup = null, Action? released = null, Action? finished = null, string? databasePath = null)
+        Func<CancellationToken, Task>? warmup = null, Action? released = null, Action? finished = null, string? databasePath = null,
+        int workerCount = WorkerCount)
     {
         var temporary = Directory.CreateTempSubdirectory("scheduling-");
         try
@@ -75,7 +76,7 @@ internal static class LocalBatch
                     .Features.Get<IServerAddressesFeature>()!.Addresses.Single())
             };
             prepare?.Invoke(host.Services);
-            var workerIds = Enumerable.Range(1, WorkerCount).Select(i => $"worker-{i:D2}").ToArray();
+            var workerIds = Enumerable.Range(1, workerCount).Select(i => $"worker-{i:D2}").ToArray();
             var workers = new List<WorkerService>();
             var factory = new WorkerHttpClientFactory(client);
             try

@@ -1,6 +1,6 @@
 CREATE TABLE band_tasks(name TEXT PRIMARY KEY, class TEXT NOT NULL CHECK(class IN ('long','medium','short')),
                         fifo_block INTEGER NOT NULL);
-CREATE TABLE band_settings(no_wait_at_99 INTEGER NOT NULL);
+CREATE TABLE band_settings(no_wait_at_99 INTEGER NOT NULL, gate_percent REAL NOT NULL);
 CREATE TABLE band_dispatch(seq INTEGER PRIMARY KEY, sample_ticks INTEGER NOT NULL UNIQUE, host_percent REAL);
 
 -- Snapshot functions are shared by the assignment guard and the audit trigger.
@@ -10,7 +10,7 @@ CREATE VIEW v2_next AS
 WITH reading AS (
     SELECT CASE WHEN band_host() < 60 THEN 'long'
                 WHEN band_host() < 87.5 THEN 'medium'
-                WHEN band_host() < 99 OR (no_wait_at_99 AND band_host() IS NOT NULL)
+                WHEN band_host() < gate_percent OR (no_wait_at_99 AND band_host() IS NOT NULL)
                     THEN 'short' END AS target
     FROM band_settings
 )

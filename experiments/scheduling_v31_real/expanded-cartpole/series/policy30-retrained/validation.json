@@ -1,0 +1,58 @@
+{
+  "dataset_sha256": "c1ac9abf1fd32bac855074fe5abf172689f6435bfc35f91b045e922476e615b6",
+  "dataset_rows": 12325,
+  "new_policy_runs": 30,
+  "new_policy_tasks": 3600,
+  "budget": 10,
+  "p": 1,
+  "worker_count": 10,
+  "final_training_calibration_rows": 52,
+  "final_training_scheduling_rows": 11280,
+  "previous_series": "fifo50-retrained",
+  "holdout": "All five policies from rounds 5 and 6 of policy-comparison-5x6-retrained. Evaluation fit includes earlier eligible history and rounds 1 through 4. Final fit also includes rounds 5 and 6.",
+  "held_out_run_ids": [
+    "1b5daa21eb5343faaceef793954901d8",
+    "1e4fc0fe65c044e79dac1ff6c74659e2",
+    "2f4862925d834225a525bfa58f276d95",
+    "4e5e15b606dc4fa19875bcce006edcc1",
+    "6e3cfc2d86d749778c24c8691c7b0a60",
+    "90cd31ae498147d1a9dac703a9aee85c",
+    "9d3c613ad32844aca8fa896168e77cdd",
+    "bdfd0ba922ae494bad24c598c4d059c3",
+    "be394cb64bb54d738feb0a0ed82a2b3d",
+    "e0294f0d2ad34bc6bde8998e4082fc18"
+  ],
+  "per_task_mae_seconds": {
+    "all": {
+      "tasks": 1200,
+      "previous": 3.69315,
+      "retrained": 3.19017
+    },
+    "CpuBands": {
+      "tasks": 240,
+      "previous": 4.21557,
+      "retrained": 3.78924
+    },
+    "FamilyFIFO": {
+      "tasks": 240,
+      "previous": 2.56358,
+      "retrained": 3.33661
+    },
+    "LPT": {
+      "tasks": 240,
+      "previous": 4.00858,
+      "retrained": 3.04706
+    },
+    "LPT-KP": {
+      "tasks": 240,
+      "previous": 3.9768,
+      "retrained": 3.02097
+    },
+    "V31": {
+      "tasks": 240,
+      "previous": 3.70124,
+      "retrained": 2.75695
+    }
+  },
+  "final_snapshot": "predictions-b10-p1.json"
+}

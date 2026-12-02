@@ -105,15 +105,36 @@ internal sealed class CpuSampler(CpuOptions options, CpuPolicy policy) : IDispos
     private Task? _loop;
     public List<Sample> History { get; } = new();
 
+    public double EstimatedFreshSampleMs(int window)
+    {
+        lock (History)
+        {
+            int count = Math.Min(window, History.Count);
+            int open = 0;
+            for (int i = History.Count - count; i < History.Count; i++)
+                if (History[i].SmoothedHostPercent is < 100 && History[i].Fallback == null) open++;
+            // One open-sample prior keeps the estimate finite during saturation.
+            return options.Interval * 1000 * (count + 1) / (open + 1);
+        }
+    }
+
+    internal static (double Busy, double Total) ReadHostTicks()
+    {
+        double busy, total;
+        int result = OperatingSystem.IsWindows() ? WindowsCounters.HostTicks(out busy, out total)
+            : v31_host_ticks(out busy, out total);
+        return result == 0 ? (busy, total) : (double.NaN, 0);
+    }
+
     private void Read()
     {
         long start = Stopwatch.GetTimestamp();
         Sample sample;
         if (options.HostOnly)
         {
-            bool ok = v31_host_ticks(out var busy, out var total) == 0;
+            var (busy, total) = ReadHostTicks();
             long midpoint = start + (Stopwatch.GetTimestamp() - start) / 2;
-            sample = policy.ObserveHost(midpoint, ok ? busy : null, total);
+            sample = policy.ObserveHost(midpoint, double.IsFinite(busy) ? busy : null, total);
         }
         else
         {
@@ -122,7 +143,7 @@ internal sealed class CpuSampler(CpuOptions options, CpuPolicy policy) : IDispos
             long midpoint = start + (Stopwatch.GetTimestamp() - start) / 2;
             sample = policy.Observe(midpoint, counters);
         }
-        History.Add(sample);
+        lock (History) History.Add(sample);
         if (sample.SmoothedExternal.HasValue || sample.SmoothedHostPercent.HasValue) _warm.TrySetResult();
     }
 
