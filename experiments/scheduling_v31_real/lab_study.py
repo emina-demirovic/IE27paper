@@ -1,0 +1,431 @@
+"""Paired FIFO (01) / policy 22 / policy 33 study on several computers.
+
+The coordinator runs the policies itself (src/Coordinator/Scheduling); this script only
+submits one batch per policy run, waits, checks the results and writes the tables.
+
+  python lab_study.py hosts  --url http://COORDINATOR:5031
+  python lab_study.py smoke  --url http://COORDINATOR:5031
+  python lab_study.py run    --url http://COORDINATOR:5031 --sizes 96 192 --rounds 6
+  python lab_study.py fit    --study lab-results/NAME
+  python lab_study.py report --study lab-results/NAME
+  python lab_study.py abort  --url http://COORDINATOR:5031
+
+Only the standard library is needed; SciPy adds the lower-bound columns.
+"""
+import argparse
+import csv
+import json
+import math
+import random
+import statistics
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from itertools import permutations
+from pathlib import Path
+
+import cluster_model
+
+HERE = Path(__file__).resolve().parent
+TEMPLATE = HERE / "expanded-cartpole/matrix-next-group-23-first10-b10-p1/r01.json"
+REFERENCES = HERE / "expanded-cartpole"
+PRIORS = HERE / "lab_models"
+RESULTS = HERE / "lab-results"
+CODE = {"01": "FIFO", "22": "MatrixElasticCores", "33": "MixRollout"}
+LABEL = {v: k for k, v in CODE.items()}
+SMOKE_CONFIGS = {"cp5000", "cp25000", "rf420", "rf1050", "m832x275", "m960x245"}
+MASTER = 738612049
+
+
+# --------------------------------------------------------------------------- HTTP
+
+def call(url, path, body=None, timeout=60):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url.rstrip("/") + path, data=data, method="GET" if body is None else "POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            text = response.read().decode()
+            return json.loads(text) if text else None
+    except urllib.error.HTTPError as error:
+        raise SystemExit(f"{path}: HTTP {error.code}: {error.read().decode()[:500]}") from None
+    except urllib.error.URLError as error:
+        raise SystemExit(f"Cannot reach the coordinator at {url}: {error.reason}") from None
+
+
+def hosts_of(url):
+    return {h["hostId"]: h["workers"] for h in call(url, "/api/scheduling/hosts")}
+
+
+# --------------------------------------------------------------------------- workload
+
+def config(task):
+    return task["TaskId"].rsplit("-", 1)[0]
+
+
+def scaled_jobs(template, size):
+    """Same proportional scaling as length_study.scaled_jobs."""
+    from collections import Counter
+    counts = Counter(config(j) for j in template)
+    prototype = {config(j): j for j in template}
+    copies = Counter()
+    for _ in range(size):
+        choices = sorted(counts)
+        if size >= len(counts) and len(copies) < len(counts):
+            choices = [c for c in choices if c not in copies]
+        c = max(choices, key=lambda c: size * counts[c] - len(template) * copies[c])
+        copies[c] += 1
+    return [dict(prototype[c], TaskId=f"{c}-{i:02}") for c in sorted(copies) for i in range(copies[c])]
+
+
+def shuffle(jobs, seed):
+    result = list(jobs)
+    random.Random(seed).shuffle(result)
+    return [{k: v for k, v in dict(j, ArrivalIndex=i).items() if k in
+             ("TaskId", "ArrivalIndex", "Algorithm", "Environment", "MaxSteps", "Seed", "K")}
+            for i, j in enumerate(result)]
+
+
+def template(smoke=False):
+    jobs = json.loads(TEMPLATE.read_text())
+    return [j for j in jobs if config(j) in SMOKE_CONFIGS] if smoke else jobs
+
+
+# --------------------------------------------------------------------------- models
+
+def load_models(hosts, path=None):
+    """{host: {workers, model, source}} for every host, from a file or the bundled priors."""
+    priors = {}
+    for file in sorted(PRIORS.glob("*.json")):
+        data = json.loads(file.read_text())
+        priors.setdefault(data["workers"], (file.name, data["model"]))
+    given = json.loads(Path(path).read_text()) if path else {}
+    models = {}
+    for host, workers in hosts.items():
+        if host in given:
+            entry = given[host]
+            if entry["workers"] != workers:
+                raise SystemExit(f"{path}: {host} was fitted with {entry['workers']} workers, now {workers}.")
+            models[host] = dict(workers=workers, model=entry["model"], source=f"{Path(path).name}:{host}")
+        elif given.get("workers") == workers and "model" in given:
+            models[host] = dict(workers=workers, model=given["model"], source=Path(path).name)
+        elif workers in priors:
+            name, model = priors[workers]
+            models[host] = dict(workers=workers, model=model, source=name)
+        elif priors:
+            nearest = min(priors, key=lambda b: (abs(b - workers), b))
+            name, model = priors[nearest]
+            print(f"WARNING: no model for {workers} workers on {host}; resampling {name}. "
+                  "Fit a lab model after a few FIFO/22 rounds (lab_study.py fit).", flush=True)
+            models[host] = dict(workers=workers, model={f: cluster_model.resample(c, workers) for f, c in model.items()},
+                                source=f"{name} resampled to {workers}")
+        else:
+            raise SystemExit(f"No slowdown model for {host}.")
+    return models
+
+
+def bound(tasks, models, hosts):
+    try:
+        return cluster_model.lower_bound(tasks, [(h, hosts[h], models[h]["model"]) for h in sorted(hosts)])["bound_s"]
+    except ImportError:
+        return None
+
+
+# --------------------------------------------------------------------------- one run
+
+def run_batch(url, manifest, policy, models, timeout_s, quiet=False):
+    body = dict(policy=policy, tasks=[dict(name=j["TaskId"], algorithm=j["Algorithm"], environment=j["Environment"],
+                                           seed=j["Seed"], maxSteps=j["MaxSteps"], kMs=j["K"], timeoutSeconds=900)
+                                      for j in manifest])
+    if policy == "MixRollout":
+        body["models"] = {h: m["model"] for h, m in models.items()}
+    started = time.time()
+    call(url, "/api/scheduling/batches", body, timeout=120)
+    last = -1
+    while True:
+        time.sleep(2)
+        state = call(url, "/api/scheduling/batches/current", timeout=60)
+        if state["done"] != last and not quiet:
+            print(f"  {state['done']}/{state['total']} done, {time.time() - started:.0f} s", end="\r", flush=True)
+            last = state["done"]
+        if state["finished"]:
+            if not quiet:
+                print(" " * 60, end="\r")
+            return state
+        if time.time() - started > timeout_s:
+            raise SystemExit(f"Batch did not finish within {timeout_s} s; inspect the coordinator, then run abort.")
+
+
+def references():
+    refs = {}
+    for file in REFERENCES.glob("reference-*.json"):
+        data = json.loads(file.read_text())
+        refs[data["config"]] = data["metrics"]
+    return refs
+
+
+def validate(state, manifest, models, refs, check_all):
+    tasks = state["tasks"]
+    if len(tasks) != len(manifest):
+        raise SystemExit("The batch lost tasks.")
+    bad = [t["name"] for t in tasks if t["status"] != "Completed" or t["attempt"] != 1]
+    if bad:
+        raise SystemExit(f"Not every task completed on its first attempt: {bad[:5]} "
+                         f"({tasks[[t['name'] for t in tasks].index(bad[0])]['resultMessage']})")
+    mismatched = []
+    for t in tasks:
+        expected = refs.get(t["name"].rsplit("-", 1)[0])
+        actual = json.loads(t["metricsJson"] or "{}")
+        if expected is None:
+            continue
+        if "checksum" in expected and math.isclose(actual.get("checksum", math.nan), expected["checksum"], rel_tol=1e-9):
+            actual["checksum"] = expected["checksum"]
+        if actual != expected:
+            mismatched.append(t["name"])
+    replayed = 0
+    if state["policy"] == "MixRollout":
+        decisions = state["decisions"]
+        if not check_all and len(decisions) > 12:
+            picked = sorted({0, len(decisions) - 1, *random.Random(len(decisions)).sample(range(len(decisions)), 10)})
+            state = dict(state, decisions=[decisions[i] for i in picked])
+        replayed = cluster_model.check_decisions(state, manifest, {h: m["model"] for h, m in models.items()})
+    return mismatched, replayed
+
+
+def stats(state):
+    tasks = state["tasks"]
+    makespan = state["makespanSeconds"]
+    hosts = {}
+    for h in state["hosts"]:
+        mine = [t for t in tasks if t["hostId"] == h["hostId"]]
+        busy = sum(t["finishedSeconds"] - t["startedSeconds"] for t in mine)
+        hosts[h["hostId"]] = dict(tasks=len(mine), busy_pct=round(100 * busy / (h["workers"] * makespan), 1),
+                                  last_finish_s=round(max((t["finishedSeconds"] for t in mine), default=0), 2))
+    return dict(makespan_s=round(makespan, 3), last_start_s=round(max(t["startedSeconds"] for t in tasks), 3),
+                first_idle_s=round(min(h["last_finish_s"] for h in hosts.values()), 3), hosts=hosts)
+
+
+# --------------------------------------------------------------------------- tables
+
+def write_table(path, rows):
+    if not rows:
+        return
+    keys = list(dict.fromkeys(k for r in rows for k in r))
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, keys)
+        writer.writeheader()
+        writer.writerows(rows)
+    tmp.replace(path)
+
+
+def summarize(study):
+    meta = json.loads((study / "study.json").read_text())
+    policies = meta["policies"]
+    # The bound is only as good as the model: prefer curves fitted on these computers.
+    fitted = study / "fitted-models.json"
+    bound_models = json.loads(fitted.read_text()) if fitted.exists() else meta.get("models")
+    if bound_models and any(h not in bound_models for h in meta["hosts"]):
+        bound_models = None
+    runs, pairs = [], []
+    for size in meta["sizes"]:
+        for manifest_path in sorted((study / f"n{size}").glob("r[0-9][0-9].json")):
+            manifest = json.loads(manifest_path.read_text())
+            times, row = {}, dict(size=size, round=manifest_path.stem)
+            for policy in policies:
+                result = manifest_path.with_name(f"{manifest_path.stem}-{LABEL[policy]}.json")
+                if not result.exists():
+                    continue
+                data = json.loads(result.read_text())
+                times[policy] = data["stats"]["makespan_s"]
+                if manifest_path.stem != "r00":
+                    runs.append(dict(size=size, round=manifest_path.stem, slot=data["slot"], policy=LABEL[policy],
+                                     makespan_s=times[policy], last_start_s=data["stats"]["last_start_s"],
+                                     first_idle_s=data["stats"]["first_idle_s"],
+                                     result_mismatches=len(data["mismatched"])))
+            if manifest_path.stem == "r00" or len(times) != len(policies):
+                continue
+            fifo = times["FIFO"]
+            for policy in policies[1:]:
+                row[f"policy{LABEL[policy]}_s"] = times[policy]
+            row["fifo_s"] = fifo
+            for policy in policies[1:]:
+                row[f"saved_{LABEL[policy]}_vs_fifo_s"] = round(fifo - times[policy], 3)
+            if "MatrixElasticCores" in times and "MixRollout" in times:
+                row["saved_33_vs_22_s"] = round(times["MatrixElasticCores"] - times["MixRollout"], 3)
+            b = bound(manifest, bound_models, meta["hosts"]) if bound_models else None
+            if b:
+                row["bound_s"] = round(b, 3)
+                for policy in policies:
+                    row[f"{LABEL[policy]}_above_bound_pct"] = round(100 * (times[policy] / b - 1), 2)
+            pairs.append(row)
+    summary = []
+    for size in meta["sizes"]:
+        current = [r for r in pairs if r["size"] == size]
+        if not current:
+            continue
+        aggregate = dict(size=size, rounds=len(current))
+        for key in [k for k in current[0] if k not in ("size", "round")]:
+            values = [r[key] for r in current if key in r]
+            aggregate[f"mean_{key}"] = round(statistics.mean(values), 3)
+            if key.startswith("saved_") and len(values) > 1:
+                half = 1.96 * statistics.stdev(values) / math.sqrt(len(values))
+                aggregate[f"ci95_{key}"] = f"[{statistics.mean(values) - half:.1f}, {statistics.mean(values) + half:.1f}]"
+                aggregate[f"wins_{key}"] = f"{sum(v > 0 for v in values)}/{len(values)}"
+        summary.append(aggregate)
+    write_table(study / "runs.csv", runs)
+    write_table(study / "pairs.csv", pairs)
+    write_table(study / "summary.csv", summary)
+    return summary
+
+
+# --------------------------------------------------------------------------- commands
+
+def cmd_hosts(args):
+    hosts = call(args.url, "/api/scheduling/hosts")
+    if not hosts:
+        print("No online workers.")
+    for h in hosts:
+        print(f"{h['hostId'] or '(no HostId!)':30} {h['workers']:3} workers  {h['matrixSlots']} matrix slots")
+    print(f"Total: {sum(h['workers'] for h in hosts)} workers on {len(hosts)} computers")
+
+
+def cmd_abort(args):
+    print(call(args.url, "/api/scheduling/batches/current/abort", {}))
+
+
+def run_study(args, study, sizes, rounds, smoke):
+    policies = [CODE[c] for c in args.policies.split("-")]
+    hosts = hosts_of(args.url)
+    if not hosts:
+        raise SystemExit("No online workers.")
+    if "" in hosts:
+        raise SystemExit("Some workers have no HostId; start them with scripts/lab/start-workers.*")
+    meta_path = study / "study.json"
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text())
+        if meta["policies"] != policies or meta["sizes"] != sizes or meta["rounds"] != rounds:
+            raise SystemExit(f"{study} was started with other settings; use another --name.")
+        if meta["hosts"] != hosts and not args.allow_host_change:
+            raise SystemExit(f"Computers/workers changed since the study started.\n was: {meta['hosts']}\n now: {hosts}\n"
+                             "Restart the missing workers, or pass --allow-host-change.")
+        print(f"Resuming {study}")
+    else:
+        models = load_models(hosts, args.models)
+        meta = dict(created=datetime.now().isoformat(timespec="seconds"), url=args.url, policies=policies, sizes=sizes,
+                    rounds=rounds, seed=args.seed, hosts=hosts, models=models, smoke=smoke)
+        study.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(meta, indent=1))
+    models = meta["models"]
+    if any(h not in models for h in hosts):
+        models = {**load_models({h: w for h, w in hosts.items() if h not in models}), **models}
+    for h, m in models.items():
+        print(f"model {h}: {m['source']}")
+    refs = references()
+    base = template(smoke)
+    for size in sizes:
+        rng = random.Random(f"{args.seed}/{size}")
+        seeds = rng.sample(range(2**32, 2**48), rounds + 1)
+        orders = list(permutations(policies))
+        rng.shuffle(orders)
+        folder = study / f"n{size}"
+        folder.mkdir(exist_ok=True)
+        jobs = scaled_jobs(base, size)
+        for r, seed in enumerate(seeds):
+            if smoke and r == 0:
+                continue  # no warm-up round in the smoke test
+            path = folder / f"r{r:02}.json"
+            manifest = shuffle(jobs, seed)
+            if path.exists() and json.loads(path.read_text()) != manifest:
+                raise SystemExit(f"Existing workload differs: {path}")
+            path.write_text(json.dumps(manifest, indent=1))
+            order = orders[(r - 1) % len(orders)] if r else tuple(rng.sample(policies, len(policies)))
+            for slot, policy in enumerate(order, 1):
+                out = folder / f"r{r:02}-{LABEL[policy]}.json"
+                tag = f"n{size} r{r:02}{' (warm-up)' if r == 0 else ''} policy {LABEL[policy]}"
+                if out.exists():
+                    print(f"{tag}: done earlier")
+                    continue
+                now = hosts_of(args.url)
+                if now != meta["hosts"] and not args.allow_host_change:
+                    raise SystemExit(f"Computers/workers changed.\n was: {meta['hosts']}\n now: {now}")
+                print(f"{tag} ...", flush=True)
+                state = run_batch(args.url, manifest, policy, models, args.batch_timeout)
+                mismatched, replayed = validate(state, manifest, models, refs, args.check_all)
+                summary = stats(state)
+                out.write_text(json.dumps(dict(slot=slot, stats=summary, mismatched=mismatched,
+                                               replayed_decisions=replayed, **state)))
+                note = f", {len(mismatched)} results differ from the reference" if mismatched else ""
+                note += f", {replayed} decisions replayed OK" if replayed else ""
+                print(f"{tag}: {summary['makespan_s']:.1f} s{note}", flush=True)
+                for row in summarize(study):
+                    if row["size"] == size:
+                        print("   ", {k: v for k, v in row.items() if k.startswith(("mean_saved", "wins", "rounds"))})
+                if args.cooldown:
+                    time.sleep(args.cooldown)
+    summary = summarize(study)
+    print(f"\nResults: {study}")
+    for row in summary:
+        print(row)
+
+
+def cmd_run(args):
+    name = args.name or f"{datetime.now():%Y%m%d}-{args.policies}-" + "-".join(map(str, args.sizes))
+    run_study(args, RESULTS / name, args.sizes, args.rounds, smoke=False)
+
+
+def cmd_smoke(args):
+    args.cooldown = 0
+    run_study(args, RESULTS / f"smoke-{datetime.now():%Y%m%d-%H%M%S}", [12], 1, smoke=True)
+
+
+def cmd_fit(args):
+    study = Path(args.study)
+    meta = json.loads((study / "study.json").read_text())
+    results = [json.loads(p.read_text()) for p in sorted(study.glob("n*/r[0-9][0-9]-*.json"))]
+    if not results:
+        raise SystemExit("No finished runs in this study.")
+    models = cluster_model.fit(results, meta["hosts"], pool=not args.per_host)
+    out = study / "fitted-models.json"
+    out.write_text(json.dumps(models, indent=1))
+    for host, m in models.items():
+        print(host, {f: [round(v, 2) for v in c] for f, c in m["model"].items()})
+    print(f"\nFrom {len(results)} runs -> {out}\nUse it with:  lab_study.py run ... --models {out}")
+
+
+def cmd_report(args):
+    for row in summarize(Path(args.study)):
+        print(row)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("hosts", "abort", "smoke", "run"):
+        p = sub.add_parser(name)
+        p.add_argument("--url", required=True, help="http://COORDINATOR-IP:5031")
+        if name in ("smoke", "run"):
+            p.add_argument("--policies", choices=["01-22-33", "01-22", "01-33"], default="01-22-33")
+            p.add_argument("--models", help="fitted-models.json or a prior; default: lab_models/ by worker count")
+            p.add_argument("--seed", type=int, default=MASTER)
+            p.add_argument("--batch-timeout", type=int, default=3 * 3600)
+            p.add_argument("--allow-host-change", action="store_true")
+            p.add_argument("--check-all", action="store_true", help="replay every policy-33 decision (slow)")
+        if name == "run":
+            p.add_argument("--sizes", nargs="+", type=int, default=[96])
+            p.add_argument("--rounds", type=int, default=6, help="measured rounds per size, after one warm-up")
+            p.add_argument("--cooldown", type=int, default=20, help="seconds between runs")
+            p.add_argument("--name", help="folder under lab-results/ (reuse it to resume)")
+    p = sub.add_parser("fit")
+    p.add_argument("--study", required=True)
+    p.add_argument("--per-host", action="store_true", help="one curve per computer instead of per worker count")
+    p = sub.add_parser("report")
+    p.add_argument("--study", required=True)
+    args = parser.parse_args()
+    globals()[f"cmd_{args.command}"](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

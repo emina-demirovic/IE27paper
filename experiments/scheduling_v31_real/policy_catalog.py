@@ -1,5 +1,6 @@
 """Stable trial numbers; raw policy IDs and switches are used for replay and training."""
 CATALOG = {
+    ("MixRollout", None, False): "MixRollout (33)",
     ("BalancedMix", None, False): "BalancedMix (32)",
     ("MixThroughput", None, False): "MixThroughput (31)",
     ("FIFO", None, False): "FIFO (01)",

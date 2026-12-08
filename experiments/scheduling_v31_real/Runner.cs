@@ -50,7 +50,7 @@ internal static class Runner
         int budget = int.Parse(args[4]);
         bool matchedFifo = policy == "FIFO" && args[^1] == "--physical-core-workers";
         if (matchedFifo) args = args[..^1];
-        bool usePhysicalCores = matchedFifo || policy is "MixThroughput" or "MatrixElasticCores" or "BalancedMix" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast";
+        bool usePhysicalCores = matchedFifo || policy is "MixRollout" or "MixThroughput" or "MatrixElasticCores" or "BalancedMix" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast";
         int workersToStart = usePhysicalCores ? PhysicalCoreCount() : LocalBatch.WorkerCount;
         if (usePhysicalCores && budget != workersToStart)
             throw new InvalidDataException($"Expected a single-thread worker budget of {workersToStart} physical cores.");
@@ -64,7 +64,7 @@ internal static class Runner
         bool matrixPairs = baseSlots.HasValue;
         byte[] bytes = File.ReadAllBytes(manifest);
         var jobs = JsonSerializer.Deserialize<Job[]>(bytes)!;
-        if ((!matrixPairs && !hostBands && !usesLookahead && policy is not ("MixThroughput" or "FIFOSoft7" or "FIFO" or "LPT" or "LPT-KP" or "V31" or "FamilyFIFO" or "FamilyFIFOLastLong")) || budget < 1 || matrixCap is <= 0 || (matrixPairs && matrixCap != requiredCap) || (matrixCap.HasValue && !matrixPairs && policy != "V31") || jobs.Length == 0 ||
+        if ((!matrixPairs && !hostBands && !usesLookahead && policy is not ("MixRollout" or "MixThroughput" or "FIFOSoft7" or "FIFO" or "LPT" or "LPT-KP" or "V31" or "FamilyFIFO" or "FamilyFIFOLastLong")) || budget < 1 || matrixCap is <= 0 || (matrixPairs && matrixCap != requiredCap) || (matrixCap.HasValue && !matrixPairs && policy != "V31") || jobs.Length == 0 ||
             jobs.Any(j => j.P != 1 || !double.IsFinite(j.K) || j.K <= 0) ||
             ((usesLookahead || (policy is "MatrixAllGroups" or "MatrixNextGroup")) && jobs.Any(j => j.DurationByMatrices is not { } costs ||
                 ((policy is "MatrixAllGroups" or "MatrixNextGroup") ? costs.Length == 0 : costs.Length != budget) || costs.Any(c => !double.IsFinite(c) || c <= 0))) ||
@@ -78,7 +78,7 @@ internal static class Runner
         var options = hostBands || matrixPairs
             ? new CpuOptions(0.05, matrixPairs ? 1 : 4, 0.25, 2, "quiet", 10, 0, "", logicalCpus, HostOnly: true)
             : new CpuOptions(1, 3, 3, 2, "quiet", 10, 0, "", logicalCpus);
-        bool sampleCpu = !plainFifo && !usesLookahead && policy is not ("MixThroughput" or "LPT" or "LPT-KP" or "FIFOSoft7");
+        bool sampleCpu = !plainFifo && !usesLookahead && policy is not ("MixRollout" or "MixThroughput" or "LPT" or "LPT-KP" or "FIFOSoft7");
         if (OperatingSystem.IsWindows() && sampleCpu && !options.HostOnly)
             throw new PlatformNotSupportedException("This policy requires the macOS process-tree CPU sampler.");
         using var cpu = !sampleCpu ? null : new CpuExperiment(options, new CpuPolicy(options, budget, policy == "V31",
@@ -105,7 +105,7 @@ internal static class Runner
                     metrics = JsonSerializer.Deserialize<JsonElement>(t.MetricsJson!) });
                 var events = admission.Events();
                 var data = new { runId=System.Environment.GetEnvironmentVariable("IE27_RUN_ID"), policy, budget, matrixCap, matrixBaseSlots=baseSlots, manifestHash=Convert.ToHexStringLower(SHA256.HashData(bytes)),
-                    startTicks=clock.StartTicks, ticksPerSecond=System.Diagnostics.Stopwatch.Frequency, gateSampleWaitMs=admission.GateWaitSamples(),
+                    startTicks=clock.StartTicks, ticksPerSecond=System.Diagnostics.Stopwatch.Frequency, gateSampleWaitMs=admission.GateWaitSamples(), mixRollout=admission.RolloutDecisions(),
                     noWaitAt99, bandGatePercent=matrixPairs ? 100.0 : hostBands && !noWaitAt99 ? (double?)admission.BandGatePercent : null, matrixPriorityBonusMs=admission.MatrixPriorityBonusMs, workers, rows, events, hostRam=memory?.Samples, cpu=cpu?.Report(services) };
                 File.WriteAllText(output, JsonSerializer.Serialize(data));
                 return true;
@@ -116,7 +116,7 @@ internal static class Runner
                 if (OperatingSystem.IsWindows())
                     services.AddSingleton(new WorkerRegistry(TimeSpan.FromMinutes(1)));
                 services.ConfigureDbContext<CoordinatorDbContext>(
-                    db => db.AddInterceptors(new ClockInterceptor(cpu, lookahead, groupLookahead)));
+                    db => db.AddInterceptors(new ClockInterceptor(cpu, lookahead, groupLookahead, admission.Rollout)));
             }, admission.Prepare, cpu == null ? null : cpu.Sampler.Warmup,
             released: () => memory?.Start(),
             finished: () => { memory?.Stop(); cpu?.Sampler.Stop(); },

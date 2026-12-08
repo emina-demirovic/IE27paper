@@ -52,7 +52,7 @@ public sealed class ExperimentSchedulerService(
             while (true)
             {
                 var pendingExperiment =
-                    experimentRegistry.GetNextPending();
+                    experimentRegistry.GetNextPending(worker);
 
                 if (pendingExperiment is null)
                 {

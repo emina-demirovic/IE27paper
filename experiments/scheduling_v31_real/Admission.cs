@@ -10,10 +10,11 @@ using Scheduling;
 
 namespace SchedulingV2;
 
-internal record Job(string TaskId, int ArrivalIndex, string Algorithm, string Environment, int MaxSteps, int Seed, int P, double K, string? Group = null, double[]? DurationByMatrices = null, Dictionary<string, int>? MixScores = null, Dictionary<int, double>? LongMatrixRates = null);
+internal record Job(string TaskId, int ArrivalIndex, string Algorithm, string Environment, int MaxSteps, int Seed, int P, double K, string? Group = null, double[]? DurationByMatrices = null, Dictionary<string, int>? MixScores = null, Dictionary<int, double>? LongMatrixRates = null, Dictionary<string, double[]>? MixSlowdown = null);
 internal record Reservation(string Task, string Worker, int Attempt, long Ticks, int Delta, string Utc);
+internal record RolloutDecision(long Seq, string Decision);
 
-internal sealed class ClockInterceptor(CpuExperiment? cpu = null, MatrixLookahead? lookahead = null, MatrixProgress? groupLookahead = null) : DbConnectionInterceptor
+internal sealed class ClockInterceptor(CpuExperiment? cpu = null, MatrixLookahead? lookahead = null, MatrixProgress? groupLookahead = null, MixRollout? rollout = null) : DbConnectionInterceptor
 {
     private void Install(DbConnection connection)
     {
@@ -21,6 +22,7 @@ internal sealed class ClockInterceptor(CpuExperiment? cpu = null, MatrixLookahea
         cpu?.Bind((SqliteConnection)connection);
         lookahead?.Bind((SqliteConnection)connection);
         groupLookahead?.BindGroups((SqliteConnection)connection);
+        rollout?.Bind((SqliteConnection)connection);
     }
 
     public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData) =>
@@ -47,6 +49,13 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
         _ => null
     };
 
+    // Policy 33 reuses the balanced longest-first matrix order of policy 22.
+    public MixRollout? Rollout { get; } = policy == "MixRollout"
+        ? new MixRollout(jobs, budget, CoreMatrixSlots(budget), MatrixPositions(policy,
+            jobs.Where(j => j.Algorithm == "numeric-matmul").OrderByDescending(j => j.K).ThenBy(j => j.ArrivalIndex).ToArray(),
+            CoreMatrixSlots(budget)))
+        : null;
+
     private static int CoreMatrixSlots(int workers)
     {
         if (workers > 10)
@@ -57,7 +66,7 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
         return workers == 1 ? 1 : Math.Clamp((7 * workers + 5) / 10, 1, workers - 1);
     }
 
-    private IEnumerable<(Job Job, int Position)> MatrixPositions(Job[] ranked, int slots)
+    private static IEnumerable<(Job Job, int Position)> MatrixPositions(string policy, Job[] ranked, int slots)
     {
         if (policy == "MatrixPairs4")
         {
@@ -161,6 +170,26 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
                 LIMIT 1;
                 """);
         }
+        if (policy == "MixRollout")
+        {
+            // Materialize the choice once per read; the admission trigger re-evaluates it
+            // on the same ledger, so both agree unless a reservation event intervened.
+            db.Database.ExecuteSqlRaw("""
+                DROP VIEW v2_next;
+                CREATE VIEW v2_next AS
+                WITH choice AS MATERIALIZED (
+                    SELECT mix_rollout_next(
+                        (SELECT json_group_array(t.arrival) FROM Experiments e JOIN v2_tasks t ON t.name=e.Name WHERE e.Status=0),
+                        (SELECT json_group_array(json_array(arrival,delta,ticks)) FROM
+                            (SELECT t.arrival,v.delta,v.ticks FROM v2_events v JOIN v2_tasks t ON t.name=v.task ORDER BY v.seq))) AS arrival)
+                SELECT e.Id,t.name FROM choice c JOIN v2_tasks t ON t.arrival=c.arrival
+                JOIN Experiments e ON e.Name=t.name WHERE e.Status=0;
+                CREATE TABLE mix_rollout_dispatch(seq INTEGER PRIMARY KEY, decision TEXT NOT NULL);
+                CREATE TRIGGER mix_rollout_record AFTER INSERT ON v2_events WHEN NEW.delta>0 BEGIN
+                    INSERT INTO mix_rollout_dispatch VALUES(NEW.seq, mix_rollout_last());
+                END;
+                """);
+        }
         if (policy is "MatrixLookahead" or "MatrixProgress")
         {
             db.Database.ExecuteSqlRaw("""
@@ -181,7 +210,7 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
             db.Database.ExecuteSqlRaw(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "matrix_pairs4.sql")));
             var matrices = jobs.Where(j => j.Algorithm == "numeric-matmul")
                 .OrderByDescending(j => j.K).ThenBy(j => j.ArrivalIndex).ToArray();
-            foreach (var (job, position) in MatrixPositions(matrices, slots))
+            foreach (var (job, position) in MatrixPositions(policy, matrices, slots))
                 db.Database.ExecuteSql($"INSERT INTO matrix_order VALUES ({job.TaskId},{position})");
             if (policy is "MatrixBalance6" or "MatrixElastic7" or "MatrixEarly8" or "MatrixElasticCores" or "BalancedMix" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast")
             {
@@ -294,6 +323,14 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
         return db.Database.SqlQueryRaw<Reservation>(
             "SELECT task AS Task, worker AS Worker, attempt AS Attempt, ticks AS Ticks, delta AS Delta, utc AS Utc FROM v2_events ORDER BY seq")
             .ToList();
+    }
+
+    public List<RolloutDecision>? RolloutDecisions()
+    {
+        if (policy != "MixRollout") return null;
+        using var db = _factory.CreateDbContext();
+        return db.Database.SqlQueryRaw<RolloutDecision>(
+            "SELECT seq AS Seq, decision AS Decision FROM mix_rollout_dispatch ORDER BY seq").ToList();
     }
 
     public List<double>? GateWaitSamples()

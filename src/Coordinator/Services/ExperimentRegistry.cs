@@ -341,7 +341,7 @@ public sealed class ExperimentRegistry(
         return true;
     } 
 
-    public ExperimentResponse? GetNextPending()
+    public ExperimentResponse? GetNextPending(WorkerStatusResponse? worker = null)
     {
         using var dbContext =
             dbContextFactory.CreateDbContext();
@@ -354,7 +354,9 @@ public sealed class ExperimentRegistry(
         var experiment = pendingPolicy is null
             ? pending.OrderByDescending(task => task.Priority)
                 .ThenBy(task => task.CreatedAtUtc).FirstOrDefault()
-            : pendingPolicy.SelectNext(pending);
+            : worker is null
+                ? pendingPolicy.SelectNext(pending)
+                : pendingPolicy.SelectNext(pending, worker);
 
         return experiment is null
             ? null

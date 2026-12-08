@@ -1,5 +1,6 @@
 """Paired, scenario-stratified FIFO (01), MatrixNextGroup (23), MatrixAllGroups (23b) benchmark."""
 import argparse
+import mix_model
 import mix_throughput
 import csv
 from benchmark_locks import exclusive
@@ -16,7 +17,7 @@ from policy_catalog import trial
 from real_v31 import DOTNET, DLL, ENV, WITH_CARTPOLE, history, read, run_arm, write_table
 
 POLICIES = ("FIFO", "MatrixNextGroup", "MatrixAllGroups")
-LABEL = {p: trial(p)[0] for p in (*POLICIES, "MatrixElasticCores", "MixThroughput", "BalancedMix")}
+LABEL = {p: trial(p)[0] for p in (*POLICIES, "MatrixElasticCores", "MixThroughput", "BalancedMix", "MixRollout")}
 MASTER = 738612049
 POOL = 100
 
@@ -98,7 +99,10 @@ def benchmark(root, sizes, seed, template, refs, workers, check, policies=POLICI
     results, pairs, summary = [], [], []
     balanced_mix = "BalancedMix" in policies
     compare_mix = balanced_mix or "MixThroughput" in policies
-    scores = rates = None
+    scores = rates = model = None
+    if "MixRollout" in policies and not check:
+        # Fitted on earlier executions of this template on this host, then frozen.
+        model = mix_model.frozen_model(root, template, workers, [root.parent])
     if compare_mix and not check:
         scores = mix_throughput.calibrated_scores(root, template, workers, reuse_mix=balanced_mix)
         if balanced_mix:
@@ -131,6 +135,8 @@ def benchmark(root, sizes, seed, template, refs, workers, check, policies=POLICI
                 manifest[0]["MixScores"] = scores
             if rates is not None:
                 manifest[0]["LongMatrixRates"] = rates
+            if model is not None:
+                manifest[0]["MixSlowdown"] = model
             if path.exists():
                 if read(path) != manifest:
                     raise ValueError(f"Existing workload differs: {path}")
@@ -166,6 +172,12 @@ def benchmark(root, sizes, seed, template, refs, workers, check, policies=POLICI
                 measurements = {"fifo_s": fifo, f"policy{a}_s": first, f"policy{b}_s": second,
                                 f"saved_{a}_vs_fifo_s": fifo-first, f"saved_{b}_vs_fifo_s": fifo-second,
                                 f"saved_{b}_vs_{a}_s": first-second}
+                if model is not None:
+                    # Fluid-LP lower bound under the frozen model (mix_model.lower_bound).
+                    bound = mix_model.lower_bound(manifest, model, workers)["bound_s"]
+                    measurements.update(bound_s=bound, fifo_above_bound_pct=100 * (fifo / bound - 1),
+                                        **{f"policy{a}_above_bound_pct": 100 * (first / bound - 1),
+                                           f"policy{b}_above_bound_pct": 100 * (second / bound - 1)})
                 if compare_mix:
                     for label, policy in zip(("01", a, b), policies, strict=True):
                         measurements[f"middle_{label}_s"] = middle_times[policy]
@@ -186,13 +198,15 @@ def main():
     parser.add_argument("--quantiles", type=int, choices=[1, 2, 4, 5, 10, 15, 20, 25, 50, 100],
                         help="Measure one random arrival order per approximately equal-width FIFO forecast rank band.")
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--policies", choices=["01-23-23b", "01-22-23", "01-22-31", "01-22-32"], default="01-23-23b")
+    parser.add_argument("--policies", choices=["01-23-23b", "01-22-23", "01-22-31", "01-22-32", "01-22-33"], default="01-23-23b")
     args = parser.parse_args()
     policies = POLICIES if args.policies == "01-23-23b" else ("FIFO", "MatrixElasticCores", "MatrixNextGroup")
     if args.policies == "01-22-31":
         policies = ("FIFO", "MatrixElasticCores", "MixThroughput")
     if args.policies == "01-22-32":
         policies = ("FIFO", "MatrixElasticCores", "BalancedMix")
+    if args.policies == "01-22-33":
+        policies = ("FIFO", "MatrixElasticCores", "MixRollout")
     if min(args.sizes) <= 0 or len(set(args.sizes)) != len(args.sizes):
         parser.error("--sizes requires distinct positive task counts")
     if args.seed_size is not None and args.seed_size <= 0:
