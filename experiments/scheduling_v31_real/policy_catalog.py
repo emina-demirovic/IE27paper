@@ -1,5 +1,7 @@
 """Stable trial numbers; raw policy IDs and switches are used for replay and training."""
 CATALOG = {
+    ("BalancedMix", None, False): "BalancedMix (32)",
+    ("MixThroughput", None, False): "MixThroughput (31)",
     ("FIFO", None, False): "FIFO (01)",
     ("LPT", None, False): "LPT (02)",
     ("LPT-KP", None, False): "LPT-KP (03)",
@@ -29,7 +31,7 @@ CATALOG = {
     ("MatrixElasticCores", None, False): "MatrixElasticCores (22)",
 }
 
-MATRIX_SLOT_POLICIES = {"MatrixPairs4", "MatrixBalance6", "MatrixElastic7", "MatrixEarly8", "MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast"}
+MATRIX_SLOT_POLICIES = {"BalancedMix", "MatrixPairs4", "MatrixBalance6", "MatrixElastic7", "MatrixEarly8", "MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast"}
 
 
 def core_matrix_slots(workers):

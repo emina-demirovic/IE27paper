@@ -5,8 +5,16 @@ namespace Coordinator.Services;
 
 public sealed class WorkerRegistry
 {
-    private static readonly TimeSpan OnlineTimeout =
-        TimeSpan.FromSeconds(15);
+    private readonly TimeSpan OnlineTimeout;
+
+    public WorkerRegistry() : this(TimeSpan.FromSeconds(15)) { }
+
+    public WorkerRegistry(TimeSpan onlineTimeout)
+    {
+        if (onlineTimeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(onlineTimeout));
+        OnlineTimeout = onlineTimeout;
+    }
 
     private readonly ConcurrentDictionary<string, WorkerStatusResponse> _workers =
         new();

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Contracts;
 using Coordinator.Data;
+using Coordinator.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -49,7 +50,7 @@ internal static class Runner
         int budget = int.Parse(args[4]);
         bool matchedFifo = policy == "FIFO" && args[^1] == "--physical-core-workers";
         if (matchedFifo) args = args[..^1];
-        bool usePhysicalCores = matchedFifo || policy is "MatrixElasticCores" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast";
+        bool usePhysicalCores = matchedFifo || policy is "MixThroughput" or "MatrixElasticCores" or "BalancedMix" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast";
         int workersToStart = usePhysicalCores ? PhysicalCoreCount() : LocalBatch.WorkerCount;
         if (usePhysicalCores && budget != workersToStart)
             throw new InvalidDataException($"Expected a single-thread worker budget of {workersToStart} physical cores.");
@@ -59,11 +60,11 @@ internal static class Runner
         bool hostBands = Admission.BandBlockSize(policy).HasValue;
         bool usesLookahead = policy is "MatrixLookahead" or "MatrixProgress";
         int? baseSlots = Admission.MatrixBaseSlots(policy, budget);
-        int? requiredCap = policy is "MatrixElastic7" or "MatrixEarly8" or "MatrixElasticCores" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast" ? null : baseSlots;
+        int? requiredCap = policy is "MatrixElastic7" or "MatrixEarly8" or "MatrixElasticCores" or "BalancedMix" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast" ? null : baseSlots;
         bool matrixPairs = baseSlots.HasValue;
         byte[] bytes = File.ReadAllBytes(manifest);
         var jobs = JsonSerializer.Deserialize<Job[]>(bytes)!;
-        if ((!matrixPairs && !hostBands && !usesLookahead && policy is not ("FIFOSoft7" or "FIFO" or "LPT" or "LPT-KP" or "V31" or "FamilyFIFO" or "FamilyFIFOLastLong")) || budget < 1 || matrixCap is <= 0 || (matrixPairs && matrixCap != requiredCap) || (matrixCap.HasValue && !matrixPairs && policy != "V31") || jobs.Length == 0 ||
+        if ((!matrixPairs && !hostBands && !usesLookahead && policy is not ("MixThroughput" or "FIFOSoft7" or "FIFO" or "LPT" or "LPT-KP" or "V31" or "FamilyFIFO" or "FamilyFIFOLastLong")) || budget < 1 || matrixCap is <= 0 || (matrixPairs && matrixCap != requiredCap) || (matrixCap.HasValue && !matrixPairs && policy != "V31") || jobs.Length == 0 ||
             jobs.Any(j => j.P != 1 || !double.IsFinite(j.K) || j.K <= 0) ||
             ((usesLookahead || (policy is "MatrixAllGroups" or "MatrixNextGroup")) && jobs.Any(j => j.DurationByMatrices is not { } costs ||
                 ((policy is "MatrixAllGroups" or "MatrixNextGroup") ? costs.Length == 0 : costs.Length != budget) || costs.Any(c => !double.IsFinite(c) || c <= 0))) ||
@@ -77,7 +78,7 @@ internal static class Runner
         var options = hostBands || matrixPairs
             ? new CpuOptions(0.05, matrixPairs ? 1 : 4, 0.25, 2, "quiet", 10, 0, "", logicalCpus, HostOnly: true)
             : new CpuOptions(1, 3, 3, 2, "quiet", 10, 0, "", logicalCpus);
-        bool sampleCpu = !plainFifo && !usesLookahead && policy is not ("LPT" or "LPT-KP" or "FIFOSoft7");
+        bool sampleCpu = !plainFifo && !usesLookahead && policy is not ("MixThroughput" or "LPT" or "LPT-KP" or "FIFOSoft7");
         if (OperatingSystem.IsWindows() && sampleCpu && !options.HostOnly)
             throw new PlatformNotSupportedException("This policy requires the macOS process-tree CPU sampler.");
         using var cpu = !sampleCpu ? null : new CpuExperiment(options, new CpuPolicy(options, budget, policy == "V31",
@@ -95,7 +96,7 @@ internal static class Runner
             MaxSteps=j.MaxSteps, Priority=1, TimeoutSeconds=480
         }).ToArray();
         await LocalBatch.RunAsync(requests, new PythonProcessExperimentExecutor(config), admission, clock, true,
-            TimeSpan.FromMinutes(30), async (client, services, workers) => {
+            TimeSpan.FromSeconds(int.Parse(Environment.GetEnvironmentVariable("IE27_BATCH_SECONDS") ?? "1800")), async (client, services, workers) => {
                 var batch = (await client.GetFromJsonAsync<ExperimentResponse[]>("/api/experiments"))!;
                 if (batch.Any(t => t.Status != ExperimentStatus.Completed || t.Attempt != 1 ||
                     t.ExecutionDurationMs is null or <= 0 || string.IsNullOrEmpty(t.MetricsJson)))
@@ -108,8 +109,15 @@ internal static class Runner
                     noWaitAt99, bandGatePercent=matrixPairs ? 100.0 : hostBands && !noWaitAt99 ? (double?)admission.BandGatePercent : null, matrixPriorityBonusMs=admission.MatrixPriorityBonusMs, workers, rows, events, hostRam=memory?.Samples, cpu=cpu?.Report(services) };
                 File.WriteAllText(output, JsonSerializer.Serialize(data));
                 return true;
-            }, CancellationToken.None, services => services.ConfigureDbContext<CoordinatorDbContext>(
-                db => db.AddInterceptors(new ClockInterceptor(cpu, lookahead, groupLookahead))), admission.Prepare, cpu == null ? null : cpu.Sampler.Warmup,
+            }, CancellationToken.None, services =>
+            {
+                // All workers share the local runner process. Allow for delayed
+                // heartbeats under load before reassigning an in-flight job.
+                if (OperatingSystem.IsWindows())
+                    services.AddSingleton(new WorkerRegistry(TimeSpan.FromMinutes(1)));
+                services.ConfigureDbContext<CoordinatorDbContext>(
+                    db => db.AddInterceptors(new ClockInterceptor(cpu, lookahead, groupLookahead)));
+            }, admission.Prepare, cpu == null ? null : cpu.Sampler.Warmup,
             released: () => memory?.Start(),
             finished: () => { memory?.Stop(); cpu?.Sampler.Stop(); },
             databasePath: System.Environment.GetEnvironmentVariable("IE27_ATTEMPT_DB"), workerCount: workersToStart);

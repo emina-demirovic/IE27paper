@@ -10,7 +10,7 @@ using Scheduling;
 
 namespace SchedulingV2;
 
-internal record Job(string TaskId, int ArrivalIndex, string Algorithm, string Environment, int MaxSteps, int Seed, int P, double K, string? Group = null, double[]? DurationByMatrices = null);
+internal record Job(string TaskId, int ArrivalIndex, string Algorithm, string Environment, int MaxSteps, int Seed, int P, double K, string? Group = null, double[]? DurationByMatrices = null, Dictionary<string, int>? MixScores = null, Dictionary<int, double>? LongMatrixRates = null);
 internal record Reservation(string Task, string Worker, int Attempt, long Ticks, int Delta, string Utc);
 
 internal sealed class ClockInterceptor(CpuExperiment? cpu = null, MatrixLookahead? lookahead = null, MatrixProgress? groupLookahead = null) : DbConnectionInterceptor
@@ -43,7 +43,7 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
         "MatrixBalance6" => 6,
         "MatrixElastic7" => 7,
         "MatrixEarly8" => 8,
-        "MatrixElasticCores" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast" => CoreMatrixSlots(workers),
+        "MatrixElasticCores" or "BalancedMix" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast" => CoreMatrixSlots(workers),
         _ => null
     };
 
@@ -113,6 +113,40 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
             if (longMatrix) priorityK += MatrixPriorityBonusMs;
             db.Database.ExecuteSql($"INSERT INTO v2_tasks VALUES ({j.TaskId},{j.ArrivalIndex},{priorityK},{j.P})");
         }
+        if (policy is "MixThroughput" or "BalancedMix")
+        {
+            var scores = jobs[0].MixScores ?? throw new InvalidDataException("Missing mix calibration.");
+            string[] families = ["numeric-matmul", "random-forest", "q-learning-discrete"];
+            if (jobs.Any(j => !families.Contains(j.Algorithm)))
+                throw new InvalidDataException("Uncalibrated workload family.");
+            db.Database.ExecuteSqlRaw("CREATE TABLE mix_gain(m INTEGER, f INTEGER, c INTEGER, family TEXT, gain INTEGER, PRIMARY KEY(m,f,c,family))");
+            for (int m = 0; m < budget; m++)
+            for (int f = 0; f < budget - m; f++)
+            for (int c = 0; c < budget - m - f; c++)
+            {
+                int score = scores[$"{m},{f},{c}"];
+                for (int i = 0; i < families.Length; i++)
+                {
+                    int[] next = [m, f, c];
+                    next[i]++;
+                    int gain = scores[string.Join(",", next)] - score;
+                    db.Database.ExecuteSql($"INSERT INTO mix_gain VALUES ({m},{f},{c},{families[i]},{gain})");
+                }
+            }
+            db.Database.ExecuteSqlRaw("""
+                CREATE VIEW mix_active AS
+                    SELECT COUNT(*) FILTER (WHERE Algorithm='numeric-matmul') AS m,
+                           COUNT(*) FILTER (WHERE Algorithm='random-forest') AS f,
+                           COUNT(*) FILTER (WHERE Algorithm='q-learning-discrete') AS c
+                    FROM Experiments WHERE Status=1;
+                DROP VIEW v2_next;
+                CREATE VIEW v2_next AS
+                SELECT e.Id,t.name FROM mix_active a JOIN mix_gain g USING(m,f,c)
+                JOIN Experiments e ON e.Status=0 AND e.Algorithm=g.family
+                JOIN v2_tasks t ON t.name=e.Name WHERE g.gain>=0
+                ORDER BY g.gain DESC,t.k DESC,t.arrival LIMIT 1;
+                """);
+        }
         if (policy == "FIFOSoft7")
         {
             db.Database.ExecuteSqlRaw("""
@@ -149,11 +183,37 @@ internal sealed class Admission(Job[] jobs, int budget, string policy, Completio
                 .OrderByDescending(j => j.K).ThenBy(j => j.ArrivalIndex).ToArray();
             foreach (var (job, position) in MatrixPositions(matrices, slots))
                 db.Database.ExecuteSql($"INSERT INTO matrix_order VALUES ({job.TaskId},{position})");
-            if (policy is "MatrixBalance6" or "MatrixElastic7" or "MatrixEarly8" or "MatrixElasticCores" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast")
+            if (policy is "MatrixBalance6" or "MatrixElastic7" or "MatrixEarly8" or "MatrixElasticCores" or "BalancedMix" or "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast")
             {
                 db.Database.ExecuteSqlRaw("CREATE TABLE matrix_settings(base_slots INTEGER NOT NULL)");
                 db.Database.ExecuteSql($"INSERT INTO matrix_settings VALUES ({slots})");
                 db.Database.ExecuteSqlRaw(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "matrix_balance6.sql")));
+                if (policy == "BalancedMix")
+                {
+                    var rates = jobs[0].LongMatrixRates ?? throw new InvalidDataException("Missing long matrix calibration.");
+                    db.Database.ExecuteSqlRaw("CREATE TABLE allow_extra_matrix(m INTEGER PRIMARY KEY)");
+                    for (int m = slots; m < budget; m++)
+                        if (rates[m + 1] > rates[m])
+                            db.Database.ExecuteSql($"INSERT INTO allow_extra_matrix VALUES ({m})");
+                    db.Database.ExecuteSqlRaw("""
+                        DROP VIEW v2_next;
+                        CREATE VIEW v2_next AS
+                        WITH baseline AS MATERIALIZED (
+                            SELECT b.Id,b.name,e.Algorithm FROM matrix_balanced_next b
+                            JOIN Experiments e ON e.Id=b.Id)
+                        SELECT b.Id,b.name FROM baseline b CROSS JOIN mix_active a CROSS JOIN matrix_settings s
+                        WHERE b.Algorithm='numeric-matmul' AND
+                              (a.m<s.base_slots OR a.m IN (SELECT m FROM allow_extra_matrix))
+                        UNION ALL
+                        SELECT Id,name FROM (
+                            SELECT e.Id,t.name FROM baseline b CROSS JOIN mix_active a
+                            JOIN mix_gain g ON g.m=a.m AND g.f=a.f AND g.c=a.c
+                            JOIN Experiments e ON e.Status=0 AND e.Algorithm=g.family
+                            JOIN v2_tasks t ON t.name=e.Name
+                            WHERE b.Algorithm<>'numeric-matmul' AND e.Algorithm<>'numeric-matmul'
+                            ORDER BY g.gain DESC,t.k DESC,t.arrival LIMIT 1);
+                        """);
+                }
                 if (policy is "MatrixAllGroups" or "MatrixNextGroup" or "MatrixCriticalFinish" or "MatrixGateForecast")
                 {
                     string sampleWait = "0";

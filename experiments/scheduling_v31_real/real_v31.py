@@ -8,10 +8,13 @@ import os
 import re
 import shutil
 import statistics
+import tempfile
 import uuid
+from pathlib import Path
 from datetime import datetime, timezone
 
 import attempt_history as history
+import mix_throughput
 import matrix_lookahead
 import matrix_progress
 from policy_catalog import MATRIX_SLOT_POLICIES, core_matrix_slots
@@ -101,6 +104,20 @@ def balanced_matrix_groups(ranked, slots):
     return groups
 
 
+def middle_duration(rows, jobs):
+    weights = {j["TaskId"]: j["K"] for j in jobs}
+    total = sum(weights.values())
+    done = 0
+    first = None
+    for row in sorted(rows, key=lambda r: r["completion"]):
+        done += weights[row["Name"]]
+        if first is None and done >= total / 4:
+            first = row["completion"]
+        if done >= 3 * total / 4:
+            return row["completion"] - first
+    raise ValueError("Missing completions for middle interval")
+
+
 def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_wait_at_99=False, *, physical_fifo=False):
     if (raw["policy"], raw["budget"], raw["manifestHash"]) != (policy, budget, digest):
         raise ValueError("Saved execution does not match this manifest, policy or budget")
@@ -108,7 +125,7 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
         raise ValueError("Saved execution used a different CPU admission threshold")
     if raw.get("matrixCap") != matrix_cap:
         raise ValueError("Saved execution used a different matrix limit")
-    if (physical_fifo or policy in ("MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast")) and len(set(raw["workers"])) != budget:
+    if (physical_fifo or policy in ("MixThroughput", "MatrixElasticCores", "BalancedMix", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast")) and len(set(raw["workers"])) != budget:
         raise ValueError("Worker pool does not match the physical core budget")
     by_name = {j["TaskId"]: j for j in jobs}
     rows = raw["rows"]
@@ -130,15 +147,15 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
     for j in jobs:
         if j["Algorithm"] == "numeric-matmul" and matrix_config(j) in (("matrix-1536", 945), ("matrix-1600", 900)):
             priority_k[j["TaskId"]] += bonus_ms
-    without_sampler = policy in ("LPT", "LPT-KP", "MatrixLookahead", "MatrixProgress", "FIFOSoft7") or (policy == "FIFO" and jobs[0].get("Group") is not None)
+    without_sampler = policy in ("LPT", "LPT-KP", "MatrixLookahead", "MatrixProgress", "FIFOSoft7", "MixThroughput") or (policy == "FIFO" and jobs[0].get("Group") is not None)
     cpu = raw["cpu"]
     if without_sampler and cpu is not None:
         raise ValueError("Expected CPU sampling to be disabled")
     matrix_pairs = policy in MATRIX_SLOT_POLICIES
     if matrix_pairs:
-        elastic = policy in ("MatrixElastic7", "MatrixEarly8", "MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast")
+        elastic = policy in ("MatrixElastic7", "MatrixEarly8", "MatrixElasticCores", "BalancedMix", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast")
         base_slots = {"MatrixPairs4": 4, "MatrixBalance6": 6, "MatrixElastic7": 7, "MatrixEarly8": 8,
-                      "MatrixElasticCores": core_matrix_slots(budget), "MatrixAllGroups": core_matrix_slots(budget), "MatrixNextGroup": core_matrix_slots(budget), "MatrixCriticalFinish": core_matrix_slots(budget), "MatrixGateForecast": core_matrix_slots(budget)}[policy]
+                      "BalancedMix": core_matrix_slots(budget), "MatrixElasticCores": core_matrix_slots(budget), "MatrixAllGroups": core_matrix_slots(budget), "MatrixNextGroup": core_matrix_slots(budget), "MatrixCriticalFinish": core_matrix_slots(budget), "MatrixGateForecast": core_matrix_slots(budget)}[policy]
         if (matrix_cap != (None if elastic else base_slots) or raw.get("bandGatePercent") != 100
                 or (elastic and raw.get("matrixBaseSlots") != base_slots)):
             raise ValueError("Wrong matrix cap or CPU gate")
@@ -246,6 +263,22 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
                     matrix_starts += 1
                 else:
                     eligible = other
+                if policy == "BalancedMix":
+                    if other is None and matrix_active >= base_slots:
+                        rates = jobs[0]["LongMatrixRates"]
+                        if rates[str(matrix_active + 1)] <= rates[str(matrix_active)]:
+                            raise ValueError("Extra matrix dispatch conflicts with long-job calibration")
+                    elif not base_start:
+                        counts = [sum(by_name[n]["Algorithm"] == family for n in active.values())
+                                  for family in mix_throughput.FAMILIES]
+                        scores = jobs[0]["MixScores"]
+                        priority = {}
+                        for i, family in enumerate(mix_throughput.FAMILIES[1:], 1):
+                            after = counts.copy()
+                            after[i] += 1
+                            priority[family] = scores[mix_throughput.key(after)]
+                        eligible = max((j for j in pending if j["Algorithm"] in priority),
+                                       key=lambda j: priority[j["Algorithm"]])
                 if not base_start:
                     gated_starts += 1
                     record = band_log.get(seq, {})
@@ -256,6 +289,8 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
                 previous_dispatch = e["Ticks"]
             if policy == "FIFOSoft7" and matrix_active >= 7:
                 eligible = next((j for j in pending if j["Algorithm"] != "numeric-matmul"), eligible)
+            if policy == "MixThroughput":
+                eligible = mix_throughput.choose(pending, [by_name[n] for n in active.values()], jobs[0]["MixScores"])
             if policy == "MatrixProgress":
                 eligible = matrix_progress.choose(pending, progress, budget)
             if policy == "MatrixLookahead":
@@ -356,6 +391,8 @@ def validate(raw, jobs, digest, policy, budget, references, matrix_cap=None, no_
                           for d in band_log.values()) if bands else None
     if policy in ("MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast"):
         timing["group_promotions"] = promotions
+    if jobs[0].get("MixScores") is not None:
+        timing["middle_25_75_s"] = middle_duration(rows, jobs)
     return dict(**timing, high_cpu_dispatches=high_dispatches, makespan_s=makespan, mae_s=statistics.mean(errors),
                 dispatches=starts, valid_cpu_dispatches=usable, peak_reserved_p=peak,
                 deferred_decisions=0 if without_sampler else len(cpu["deferred"]), peak_active_matrices=matrix_peak)
@@ -405,7 +442,10 @@ def run_arm(out, path, jobs, policy, budget, refs, matrix_cap=None, no_wait_at_9
     final = out / arm_filename(path, policy, matrix_cap, no_wait_at_99, plain_fifo)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     pair = int(path.stem[1:]) if re.fullmatch(r"r[0-9]+", path.stem) else None
-    for directory in sorted(out.glob(f".{final.stem}-*.pending")):
+    # Keep Windows paths short enough for the runner and SQLite sidecar files.
+    prefix = "." + hashlib.sha256(final.name.encode()).hexdigest()[:16] + "-"
+    pending = set(out.glob(f"{prefix}*.pending")) | set(out.glob(f".{final.stem}-*.pending"))
+    for directory in sorted(pending):
         if not flush_pending(directory):
             raise RuntimeError(f"Runner still active in {directory}")
     if final.exists():
@@ -414,28 +454,29 @@ def run_arm(out, path, jobs, policy, budget, refs, matrix_cap=None, no_wait_at_9
         history.record(history.scheduling_rows(raw, jobs, final, pair))
     else:
         run_id = uuid.uuid4().hex
-        directory = out / f".{final.stem}-{run_id}.pending"
-        directory.mkdir()
+        directory = Path(tempfile.mkdtemp(dir=out, prefix=prefix, suffix=".pending"))
         temp = directory / "result.json"
         bands = policy.startswith("CpuBands")
-        options = {} if plain_fifo or policy in ("LPT", "LPT-KP", "MatrixLookahead", "MatrixProgress", "FIFOSoft7") else dict(Interval=0.05 if bands else 1, Window=4 if bands else 3)
+        options = {} if plain_fifo or policy in ("LPT", "LPT-KP", "MatrixLookahead", "MatrixProgress", "FIFOSoft7", "MixThroughput") else dict(Interval=0.05 if bands else 1, Window=4 if bands else 3)
         if policy in MATRIX_SLOT_POLICIES:
             options = dict(Interval=0.05, Window=1)
         meta = dict(runId=run_id, result_name=final.name, policy=policy, pair=pair, jobs=jobs, budget=budget, matrixCap=matrix_cap,
-                    noWaitAt99=no_wait_at_99, manifestHash=digest, workers=list(range(budget if physical_fifo or policy in ("MatrixElasticCores", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast") else 10)), options=options,
+                    noWaitAt99=no_wait_at_99, manifestHash=digest, workers=list(range(budget if physical_fifo or policy in ("MixThroughput", "MatrixElasticCores", "BalancedMix", "MatrixAllGroups", "MatrixNextGroup", "MatrixCriticalFinish", "MatrixGateForecast") else 10)), options=options,
                     bandGatePercent=100 if policy in MATRIX_SLOT_POLICIES else None if no_wait_at_99 else (99.9 if policy == "CpuBandsBlock20MatrixWait999" else 99),
                     matrixPriorityBonusMs=3000 if history.BAND_BLOCKS.get(policy, 0) >= 20 else 0)
         with writer_lock(directory / "writer.lock") as inherit:
             history.atomic_write(directory / "run.json", lambda f: json.dump(meta, f))
             try:
+                batch_seconds = 1800 * max(1, (len(jobs) + 191) // 192)
                 subprocess.run([str(DOTNET), str(DLL), str(path), policy, str(temp), str(PYTHON),
                                 str(budget), str(os.cpu_count() or 1),
                                 *([str(matrix_cap)] if matrix_cap is not None else []),
                                 *(["--no-cpu-sampling"] if plain_fifo else []),
                                 *(["--no-wait-99"] if no_wait_at_99 else []),
                                 *(["--physical-core-workers"] if physical_fifo else [])],
-                               env=dict(ENV, IE27_RUN_ID=run_id, IE27_ATTEMPT_DB=str(directory/"attempts.db")),
-                               cwd=RUNNER, check=True, timeout=1950, **inherit)
+                               env=dict(ENV, IE27_RUN_ID=run_id, IE27_ATTEMPT_DB=str(directory/"attempts.db"),
+                                        IE27_BATCH_SECONDS=str(batch_seconds)),
+                               cwd=RUNNER, check=True, timeout=batch_seconds + 150, **inherit)
                 raw = read(temp)
                 stats = validate(raw, jobs, digest, policy, budget, refs, matrix_cap, no_wait_at_99, physical_fifo=physical_fifo)
             except BaseException:

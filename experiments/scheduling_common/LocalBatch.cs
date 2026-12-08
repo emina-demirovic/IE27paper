@@ -34,6 +34,12 @@ internal sealed class CoordinatorHost(IPendingExperimentPolicy policy, Completio
                 logging.ClearProviders();
                 logging.AddSimpleConsole();
                 logging.AddFilter<ConsoleLoggerProvider>(null, LogLevel.Error);
+                if (Environment.GetEnvironmentVariable("IE27_HEARTBEAT_LOG") == "1")
+                {
+                    logging.AddSimpleConsole(options => options.TimestampFormat = "HH:mm:ss.fff ");
+                    logging.AddFilter<ConsoleLoggerProvider>("Worker.WorkerService", LogLevel.Debug);
+                    logging.AddFilter<ConsoleLoggerProvider>("Coordinator.Services.ExperimentRecoveryService", LogLevel.Warning);
+                }
             })
             .ConfigureServices(services =>
             {
