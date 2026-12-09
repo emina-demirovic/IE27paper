@@ -1,11 +1,13 @@
-"""Paired FIFO (01) / policy 22 / policy 33 study on several computers.
+"""Paired FIFO (01) / policy 22 / policy 33 / policy 34 study on several computers.
 
-The coordinator runs the policies itself (src/Coordinator/Scheduling); this script only
+The coordinator runs FIFO, 22 and 33 itself (src/Coordinator/Scheduling); this script
 submits one batch per policy run, waits, checks the results and writes the tables.
+Policy 34 (planned order) is planned here, right before its batch: a local search in the
+fluid simulator orders the whole batch, and the batch is submitted as FIFO in that order.
 
   python lab_study.py hosts  --url http://COORDINATOR:5031
   python lab_study.py smoke  --url http://COORDINATOR:5031
-  python lab_study.py run    --url http://COORDINATOR:5031 --sizes 96 192 --rounds 6
+  python lab_study.py run    --url http://COORDINATOR:5031 --sizes 96 192 --rounds 6   (FIFO, 22, 33, 34)
   python lab_study.py run    --url http://COORDINATOR:5031 --sizes 192 --mix C
   python lab_study.py fit    --study lab-results/NAME
   python lab_study.py report --study lab-results/NAME
@@ -34,7 +36,8 @@ TEMPLATE = HERE / "expanded-cartpole/matrix-next-group-23-first10-b10-p1/r01.jso
 REFERENCES = HERE / "expanded-cartpole"
 PRIORS = HERE / "lab_models"
 RESULTS = HERE / "lab-results"
-CODE = {"01": "FIFO", "22": "MatrixElasticCores", "33": "MixRollout"}
+CODE = {"01": "FIFO", "22": "MatrixElasticCores", "33": "MixRollout", "34": "PlannedOrder"}
+POLICY_SETS = ["01-22-33-34", "01-22-33", "01-22", "01-33", "01-34", "01-33-34"]
 LABEL = {v: k for k, v in CODE.items()}
 SMOKE_CONFIGS = {"cp5000", "cp25000", "rf420", "rf1050", "m832x275", "m960x245"}
 MASTER = 738612049
@@ -148,6 +151,8 @@ def load_models(hosts, path=None):
             if entry["workers"] != workers:
                 raise SystemExit(f"{path}: {host} was fitted with {entry['workers']} workers, now {workers}.")
             models[host] = dict(workers=workers, model=entry["model"], source=f"{Path(path).name}:{host}")
+            if entry.get("k_factors"):
+                models[host]["k_factors"] = entry["k_factors"]
         elif given.get("workers") == workers and "model" in given:
             models[host] = dict(workers=workers, model=given["model"], source=Path(path).name)
         elif workers in priors:
@@ -165,7 +170,18 @@ def load_models(hosts, path=None):
     return models
 
 
+def k_factors(models):
+    """Retrained K factors (from lab_study.py fit), shared by all hosts; {} when absent."""
+    return next((m["k_factors"] for m in (models or {}).values() if m.get("k_factors")), {})
+
+
+def model_tasks(manifest, models):
+    """The manifest with K as the model sees it (template K times the retrained factor)."""
+    return cluster_model.with_k_factors(manifest, k_factors(models))
+
+
 def bound(tasks, models, hosts):
+    tasks = model_tasks(tasks, models)
     try:
         return cluster_model.lower_bound(tasks, [(h, hosts[h], models[h]["model"]) for h in sorted(hosts)],
                                          time_limit=10)["bound_s"]
@@ -175,10 +191,23 @@ def bound(tasks, models, hosts):
 
 # --------------------------------------------------------------------------- one run
 
-def run_batch(url, manifest, policy, models, timeout_s, quiet=False):
-    body = dict(policy=policy, tasks=[dict(name=j["TaskId"], algorithm=j["Algorithm"], environment=j["Environment"],
-                                           seed=j["Seed"], maxSteps=j["MaxSteps"], kMs=j["K"], timeoutSeconds=900)
-                                      for j in manifest])
+def run_batch(url, manifest, policy, models, timeout_s, quiet=False, plan_seconds=10.0):
+    tasks = model_tasks(manifest, models)
+    plan = None
+    if policy == "PlannedOrder":
+        # Hosts in the order the coordinator visits workers (by WorkerId '<host>-wNN').
+        hosts = [(h, models[h]["workers"], models[h]["model"]) for h in sorted(models)]
+        began = time.time()
+        order, predicted, evaluations = cluster_model.plan_order(tasks, hosts, plan_seconds)
+        rank = {a: k for k, a in enumerate(order)}
+        tasks = sorted(tasks, key=lambda j: rank[j["ArrivalIndex"]])
+        plan = dict(seconds=round(time.time() - began, 3), predicted_s=round(predicted, 3), evaluations=evaluations,
+                    order=[j["TaskId"] for j in tasks])
+        if not quiet:
+            print(f"  plan: {evaluations} orders in {plan['seconds']:.1f} s, predicted {predicted:.1f} s", flush=True)
+    body = dict(policy="FIFO" if policy == "PlannedOrder" else policy,
+                tasks=[dict(name=j["TaskId"], algorithm=j["Algorithm"], environment=j["Environment"],
+                            seed=j["Seed"], maxSteps=j["MaxSteps"], kMs=j["K"], timeoutSeconds=900) for j in tasks])
     if policy == "MixRollout":
         body["models"] = {h: m["model"] for h, m in models.items()}
     started = time.time()
@@ -193,6 +222,8 @@ def run_batch(url, manifest, policy, models, timeout_s, quiet=False):
         if state["finished"]:
             if not quiet:
                 print(" " * 60, end="\r")
+            if plan:
+                state = dict(state, policy=policy, submitted_as="FIFO", plan=plan)
             return state
         if time.time() - started > timeout_s:
             raise SystemExit(f"Batch did not finish within {timeout_s} s; inspect the coordinator, then run abort.")
@@ -230,7 +261,8 @@ def validate(state, manifest, models, refs, check_all):
         if not check_all and len(decisions) > 12:
             picked = sorted({0, len(decisions) - 1, *random.Random(len(decisions)).sample(range(len(decisions)), 10)})
             state = dict(state, decisions=[decisions[i] for i in picked])
-        replayed = cluster_model.check_decisions(state, manifest, {h: m["model"] for h, m in models.items()})
+        replayed = cluster_model.check_decisions(state, model_tasks(manifest, models),
+                                                 {h: m["model"] for h, m in models.items()})
     return mismatched, replayed
 
 
@@ -284,7 +316,11 @@ def summarize(study):
                     runs.append(dict(size=size, round=manifest_path.stem, slot=data["slot"], policy=LABEL[policy],
                                      makespan_s=times[policy], last_start_s=data["stats"]["last_start_s"],
                                      first_idle_s=data["stats"]["first_idle_s"],
-                                     result_mismatches=len(data["mismatched"])))
+                                     result_mismatches=len(data["mismatched"]),
+                                     plan_s=data.get("plan", {}).get("seconds", ""),
+                                     plan_predicted_s=data.get("plan", {}).get("predicted_s", "")))
+                if "plan" in data:
+                    row["plan34_s"] = data["plan"]["seconds"]
             if manifest_path.stem == "r00" or len(times) != len(policies):
                 continue
             fifo = times["FIFO"]
@@ -295,6 +331,8 @@ def summarize(study):
                 row[f"saved_{LABEL[policy]}_vs_fifo_s"] = round(fifo - times[policy], 3)
             if "MatrixElasticCores" in times and "MixRollout" in times:
                 row["saved_33_vs_22_s"] = round(times["MatrixElasticCores"] - times["MixRollout"], 3)
+            if "MixRollout" in times and "PlannedOrder" in times:
+                row["saved_34_vs_33_s"] = round(times["MixRollout"] - times["PlannedOrder"], 3)
             b = bound(manifest, bound_models, meta["hosts"]) if bound_models else None
             if b:
                 row["bound_s"] = round(b, 3)
@@ -395,7 +433,8 @@ def run_study(args, study, sizes, rounds, smoke):
                 if now != meta["hosts"] and not args.allow_host_change:
                     raise SystemExit(f"Computers/workers changed.\n was: {meta['hosts']}\n now: {now}")
                 print(f"{tag} ...", flush=True)
-                state = run_batch(args.url, manifest, policy, models, args.batch_timeout)
+                state = run_batch(args.url, manifest, policy, models, args.batch_timeout,
+                                  plan_seconds=args.plan_seconds)
                 mismatched, replayed = validate(state, manifest, models, refs, args.check_all)
                 summary = stats(state)
                 out.write_text(json.dumps(dict(slot=slot, stats=summary, mismatched=mismatched,
@@ -429,14 +468,24 @@ def cmd_smoke(args):
 def cmd_fit(args):
     study = Path(args.study)
     meta = json.loads((study / "study.json").read_text())
-    results = [json.loads(p.read_text()) for p in sorted(study.glob("n*/r[0-9][0-9]-*.json"))]
+    results = []
+    for path in sorted(study.glob("n*/r[0-9][0-9]-*.json")):
+        result = json.loads(path.read_text())
+        # Runs may have been submitted with retrained K: fit against the template K.
+        base = {j["TaskId"]: j["K"] for j in json.loads(path.with_name(path.stem[:3] + ".json").read_text())}
+        for t in result["tasks"]:
+            t["kMs"] = base[t["name"]]
+        results.append(result)
     if not results:
         raise SystemExit("No finished runs in this study.")
-    models = cluster_model.fit(results, meta["hosts"], pool=not args.per_host)
+    models = cluster_model.fit(results, meta["hosts"], pool=not args.per_host, k_factors=not args.no_k_factors)
     out = study / "fitted-models.json"
     out.write_text(json.dumps(models, indent=1))
     for host, m in models.items():
         print(host, {f: [round(v, 2) for v in c] for f, c in m["model"].items()})
+    factors = k_factors(models)
+    if factors:
+        print("retrained K (factor per configuration):", {c: round(v, 3) for c, v in factors.items()})
     print(f"\nFrom {len(results)} runs -> {out}\nUse it with:  lab_study.py run ... --models {out}")
 
 
@@ -452,7 +501,9 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("--url", required=True, help="http://COORDINATOR-IP:5031")
         if name in ("smoke", "run"):
-            p.add_argument("--policies", choices=["01-22-33", "01-22", "01-33"], default="01-22-33")
+            p.add_argument("--policies", choices=POLICY_SETS, default="01-22-33-34")
+            p.add_argument("--plan-seconds", type=float, default=10.0,
+                           help="policy 34: seconds of local search before each of its batches")
             p.add_argument("--models", help="fitted-models.json or a prior; default: lab_models/ by worker count")
             p.add_argument("--seed", type=int, default=MASTER)
             p.add_argument("--batch-timeout", type=int, default=3 * 3600)
@@ -468,6 +519,7 @@ def main():
     p = sub.add_parser("fit")
     p.add_argument("--study", required=True)
     p.add_argument("--per-host", action="store_true", help="one curve per computer instead of per worker count")
+    p.add_argument("--no-k-factors", action="store_true", help="fit only the curves, keep the template K")
     p = sub.add_parser("report")
     p.add_argument("--study", required=True)
     args = parser.parse_args()

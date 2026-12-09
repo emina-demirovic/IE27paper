@@ -116,6 +116,11 @@ def check_decisions(result, tasks, models):
 
 def samples(result):
     """(host, family, seconds/K, time-averaged matrices on that host) per finished task."""
+    for host, family, ratio, m, _ in _samples(result):
+        yield host, family, ratio, m
+
+
+def _samples(result):
     by_host = defaultdict(list)
     for r in result["tasks"]:
         if r["startedSeconds"] is not None and r["finishedSeconds"] is not None and r["hostId"]:
@@ -141,7 +146,7 @@ def samples(result):
                 area += current * (t - prev)
                 prev, current = t, level
             area += current * (e - prev)
-            yield host, r["algorithm"], (e - s) / (r["kMs"] / 1000), area / (e - s)
+            yield host, r["algorithm"], (e - s) / (r["kMs"] / 1000), area / (e - s), r
 
 
 def fit_curve(points_by_m, budget, family, min_samples=10):
@@ -170,23 +175,62 @@ def fit_curve(points_by_m, budget, family, min_samples=10):
     return [round(v, 6) for v in curve], {str(m): n for m, _, n in observed}
 
 
-def fit(results, workers_of, pool=True):
-    """Per-host curves from lab runs. pool=True shares one curve among hosts with the same worker count."""
-    bins = defaultdict(lambda: defaultdict(list))
+def task_config(name):
+    """Configuration of a lab task name such as 'm1600x900-07' -> 'm1600x900'."""
+    return name.rsplit("-", 1)[0]
+
+
+def fit(results, workers_of, pool=True, k_factors=True, iterations=4):
+    """Per-host curves from lab runs. pool=True shares one curve among hosts with the same worker count.
+
+    With k_factors=True the K of every task configuration is retrained as well: the curves
+    and one multiplicative factor per configuration (K_model = K * factor) are fitted in
+    turn, each factor being the median ratio of measured to predicted duration. The
+    curves keep the family's overall speed; the factors fix configurations whose K was
+    predicted too high or too low relative to the rest of their family.
+    """
+    rows = []  # (curve key, family, config, seconds / K, matrices)
     families = set()
     for result in results:
-        for host, family, ratio, m in samples(result):
-            key = workers_of[host] if pool else host
-            bins[key, family][round(m)].append(ratio)
+        for host, family, ratio, m, r in _samples(result):
+            rows.append((workers_of[host] if pool else host, family, task_config(r["name"]), ratio, m))
             families.add(family)
+    factor = defaultdict(lambda: 1.0)
+    for step in range(iterations if k_factors else 1):
+        bins = defaultdict(lambda: defaultdict(list))
+        for key, family, cfg, ratio, m in rows:
+            bins[key, family][round(m)].append(ratio / factor[cfg])
+        curves = {}
+        for key in {r[0] for r in rows}:
+            budget = key if pool else workers_of[key]
+            for family in sorted(families):
+                curves[key, family] = fit_curve(bins[key, family], budget, family)
+        if not k_factors:
+            break
+        ratios = defaultdict(list)
+        for key, family, cfg, ratio, m in rows:
+            curve = curves[key, family][0]
+            low = int(min(max(m, 0), len(curve) - 1))
+            high = min(low + 1, len(curve) - 1)
+            ratios[cfg].append(ratio / (curve[low] + (curve[high] - curve[low]) * (m - low)))
+        factor = defaultdict(lambda: 1.0, {cfg: round(factor[cfg] * statistics.median(v), 6)
+                                           for cfg, v in ratios.items() if len(v) >= 10})
     models = {}
     for host, workers in workers_of.items():
         key = workers if pool else host
-        model, counts = {}, {}
-        for family in sorted(families):
-            model[family], counts[family] = fit_curve(bins[key, family], workers, family)
+        model = {f: curves[key, f][0] for f in sorted(families)}
+        counts = {f: curves[key, f][1] for f in sorted(families)}
         models[host] = dict(workers=workers, model=model, samples=counts, pooled=pool)
+        if k_factors:
+            models[host]["k_factors"] = dict(sorted(factor.items()))
     return models
+
+
+def with_k_factors(tasks, factors):
+    """Copies of the tasks with K scaled by the retrained factor of their configuration."""
+    if not factors:
+        return tasks
+    return [dict(t, K=t["K"] * factors.get(task_config(t["TaskId"]), 1.0)) for t in tasks]
 
 
 def resample(curve, workers):
@@ -198,6 +242,77 @@ def resample(curve, workers):
         i = min(int(x), old - 1)
         out.append(round(curve[i] + (curve[i + 1] - curve[i]) * (x - i), 6))
     return out
+
+
+# --------------------------------------------------------------------------- plan (policy 34)
+
+def simulate_order(tasks, hosts, rank):
+    """Makespan when every free worker takes the pending task with the lowest rank.
+
+    hosts: [(host_id, workers, model)] in the order the coordinator visits them (it walks
+    online workers by WorkerId, '<host>-wNN', so hosts sorted by name). Matches the fluid
+    model of Cluster: a task progresses at 1 / (K * s_hF(m)) and m counts matrices on h.
+    """
+    pending = sorted(range(len(tasks)), key=lambda i: rank[i])
+    position = 0
+    running = [dict() for _ in hosts]
+    is_matrix = [t["Algorithm"] == MATRIX for t in tasks]
+    now = 0.0
+    while True:
+        for h, (_, workers, _) in enumerate(hosts):
+            while len(running[h]) < workers and position < len(pending):
+                running[h][pending[position]] = 1.0
+                position += 1
+        cost, step = {}, math.inf
+        for h, (_, _, model) in enumerate(hosts):
+            m = sum(is_matrix[i] for i in running[h])
+            for i, left in running[h].items():
+                cost[i] = tasks[i]["K"] / 1000 * model[tasks[i]["Algorithm"]][m]
+                step = min(step, left * cost[i])
+        if step == math.inf:
+            return now
+        now += step
+        for h in range(len(hosts)):
+            for i in list(running[h]):
+                running[h][i] -= step / cost[i]
+                if running[h][i] <= 1e-9:
+                    del running[h][i]
+
+
+def plan_order(tasks, hosts, seconds=10.0, seed=0):
+    """Policy 34: an order of the whole batch, planned before it is released.
+
+    Starts from the better of arrival order and longest-K-first, then local search
+    (swap two tasks or move one) for `seconds`, keeping a change when the simulated
+    makespan is not worse. Returns (ArrivalIndex values in planned order, predicted
+    makespan, number of simulated orders).
+    """
+    import random
+    import time
+    rng = random.Random(seed)
+    n = len(tasks)
+    starts = [sorted(range(n), key=lambda i: tasks[i]["ArrivalIndex"]),
+              sorted(range(n), key=lambda i: (-tasks[i]["K"], tasks[i]["ArrivalIndex"]))]
+    evaluations, best = 0, None
+    for order in starts:
+        value = simulate_order(tasks, hosts, {i: k for k, i in enumerate(order)})
+        evaluations += 1
+        if best is None or value < best[0]:
+            best = (value, order)
+    value, order = best
+    deadline = time.monotonic() + seconds
+    while n > 1 and time.monotonic() < deadline:
+        candidate = list(order)
+        i, j = rng.randrange(n), rng.randrange(n)
+        if rng.random() < 0.5:
+            candidate[i], candidate[j] = candidate[j], candidate[i]
+        else:
+            candidate.insert(j, candidate.pop(i))
+        trial = simulate_order(tasks, hosts, {i: k for k, i in enumerate(candidate)})
+        evaluations += 1
+        if trial <= value:
+            value, order = trial, candidate
+    return [tasks[i]["ArrivalIndex"] for i in order], value, evaluations
 
 
 # --------------------------------------------------------------------------- bound

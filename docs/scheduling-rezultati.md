@@ -145,3 +145,11 @@ Kod osnovnog skupa 80% rada su matrice, a dve najveće konfiguracije (148k i 183
 Model usporenja zna samo za broj matrica na računaru: RF i Q-learning se u njemu međusobno ne usporavaju, pa su skupovi sa manje matrica u simulaciji verovatno optimističniji nego u stvarnosti. Pre zaključka treba ih izmeriti.
 
 Skupovi B i C su u `lab_study.py run --mix B|C` (sastav kao gore, ali B se dopunjava i matricama: 253 zadatka na 192, a C 284). Prognoza za te tačne skupove, sa svim brojevima računara, i objašnjenje granica: stranica „Granice i prognoze rasporeda".
+
+### Tačnost K i ponovno treniranje
+
+K u šablonu je kNN predikcija za zadatak koji radi sam (`src/ML/runtime_predictor.py`, 3 suseda), povučena ka medijani izmerenih trajanja iz serija na Macu sa 10 radnika (`attempt_history.py`). Sam kNN na 14 neviđenih konfiguracija greši 23% u medijani (prosek 31%). K zajedno sa krivom usporenja, provereno na Windows serijama koje nisu korišćene za fit (533 serije, 54 912 zadataka): medijana greške po zadatku 8,5%, pristrasnost pojedinih konfiguracija do 21% (velike RF precenjene, male potcenjene). `cluster_model.fit` sada uz krive uči i faktor po konfiguraciji (K_model = K × faktor, 4 naizmenična koraka, medijana odnosa izmereno/predviđeno, bar 10 uzoraka): greška pada na 4,6%, a pristrasnost na ≤ 3%. `lab_study.py fit` upisuje faktore u `fitted-models.json` (`k_factors`), a 33 i 34 dobijaju ispravljen K (`--no-k-factors` ih isključuje).
+
+### Politika 34: plan unapred
+
+`lab_study.py` pre serije politike 34 lokalnom pretragom (`cluster_model.plan_order`, `--plan-seconds`, podrazumevano 10 s) traži redosled cele serije u fluidnom simulatoru, počevši od boljeg od redosleda dolaska i „najduži prvo", i predaje seriju koordinatoru kao FIFO u tom redosledu. Koordinator obilazi slobodne radnike po WorkerId (`<računar>-wNN`), pa je i raspodela po računarima ona koju simulator pretpostavlja; u lokalnom testu zadaci su krenuli tačno redom iz plana. Simulacija (Windows kriva, 192 zadatka): skup A na 4 računara 34 262,5 s, 33 325,2 s, FIFO 347,5 s; sa skupovima B i C 34 je otprilike jednaka 33. Uz slučajnu grešku trajanja ±10% 34 na 4 računara ide na 287,4 s (33 na 334,7 s); na 6–8 računara sa skupom A prednost 34 uz šum nestaje. Ponovo treniran K politici 34 donosi do 22 s, a politici 33 1–2 s.
