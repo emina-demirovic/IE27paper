@@ -141,3 +141,5 @@ Kod osnovnog skupa 80% rada su matrice, a dve najveće konfiguracije (148k i 183
 | C upola matrica | 1 | 834,1 | 890,0 | 909,9 | 859,0 | −3% | 3% |
 
 Model usporenja zna samo za broj matrica na računaru: RF i Q-learning se u njemu međusobno ne usporavaju, pa su skupovi sa manje matrica u simulaciji verovatno optimističniji nego u stvarnosti. Pre zaključka treba ih izmeriti.
+
+Skupovi B i C su u `lab_study.py run --mix B|C` (sastav kao gore, ali B se dopunjava i matricama: 253 zadatka na 192, a C 284). Prognoza za te tačne skupove, sa svim brojevima računara, i objašnjenje granica: stranica „Granice i prognoze rasporeda".

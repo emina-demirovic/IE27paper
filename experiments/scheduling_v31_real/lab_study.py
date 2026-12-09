@@ -6,6 +6,7 @@ submits one batch per policy run, waits, checks the results and writes the table
   python lab_study.py hosts  --url http://COORDINATOR:5031
   python lab_study.py smoke  --url http://COORDINATOR:5031
   python lab_study.py run    --url http://COORDINATOR:5031 --sizes 96 192 --rounds 6
+  python lab_study.py run    --url http://COORDINATOR:5031 --sizes 192 --mix C
   python lab_study.py fit    --study lab-results/NAME
   python lab_study.py report --study lab-results/NAME
   python lab_study.py abort  --url http://COORDINATOR:5031
@@ -78,6 +79,44 @@ def scaled_jobs(template, size):
         c = max(choices, key=lambda c: size * counts[c] - len(template) * copies[c])
         copies[c] += 1
     return [dict(prototype[c], TaskId=f"{c}-{i:02}") for c in sorted(copies) for i in range(copies[c])]
+
+
+MIXES = {
+    "A": "the template's proportions (about 80% of the work is matrix multiplication)",
+    "B": "A without the two largest matrix configurations, refilled with matrix and RF tasks",
+    "C": "A with half the matrix tasks, refilled with RF and Q-learning tasks",
+}
+GIANT_K = 100_000  # K above this: the two largest matrix configurations (149k and 183k)
+
+
+def mix_jobs(template, size, mix="A"):
+    """Workload for --mix. B and C keep the total work K of mix A at the same size.
+
+    The tasks removed from A are replaced by extra copies of the allowed configurations,
+    one copy of each in turn (sorted by configuration name) until the work is matched,
+    so a size-192 B or C batch has more than 192 tasks.
+    """
+    from collections import Counter
+    jobs = scaled_jobs(template, size)
+    if mix == "A":
+        return jobs
+    prototype = {config(j): j for j in jobs}
+    counts = Counter(config(j) for j in jobs)
+    target = sum(j["K"] for j in jobs)
+    matrix = lambda c: prototype[c]["Algorithm"] == cluster_model.MATRIX
+    if mix == "B":
+        counts = Counter({c: n for c, n in counts.items() if not (matrix(c) and prototype[c]["K"] > GIANT_K)})
+        refill = [c for c in sorted(counts) if prototype[c]["Algorithm"] in (cluster_model.MATRIX, "random-forest")]
+    elif mix == "C":
+        counts = Counter({c: (n // 2 if matrix(c) else n) for c, n in counts.items()})
+        refill = [c for c in sorted(prototype) if not matrix(c)]
+    else:
+        raise ValueError(f"Unknown mix {mix}")
+    i = 0
+    while sum(prototype[c]["K"] * n for c, n in counts.items()) < target - 1e-9:
+        counts[refill[i % len(refill)]] += 1
+        i += 1
+    return [dict(prototype[c], TaskId=f"{c}-{k:02}") for c in sorted(counts) for k in range(counts[c])]
 
 
 def shuffle(jobs, seed):
@@ -307,7 +346,8 @@ def run_study(args, study, sizes, rounds, smoke):
     meta_path = study / "study.json"
     if meta_path.exists():
         meta = json.loads(meta_path.read_text())
-        if meta["policies"] != policies or meta["sizes"] != sizes or meta["rounds"] != rounds:
+        if (meta["policies"] != policies or meta["sizes"] != sizes or meta["rounds"] != rounds
+                or meta.get("mix", "A") != args.mix):
             raise SystemExit(f"{study} was started with other settings; use another --name.")
         if meta["hosts"] != hosts and not args.allow_host_change:
             raise SystemExit(f"Computers/workers changed since the study started.\n was: {meta['hosts']}\n now: {hosts}\n"
@@ -316,7 +356,7 @@ def run_study(args, study, sizes, rounds, smoke):
     else:
         models = load_models(hosts, args.models)
         meta = dict(created=datetime.now().isoformat(timespec="seconds"), url=args.url, policies=policies, sizes=sizes,
-                    rounds=rounds, seed=args.seed, hosts=hosts, models=models, smoke=smoke)
+                    rounds=rounds, mix=args.mix, seed=args.seed, hosts=hosts, models=models, smoke=smoke)
         study.mkdir(parents=True, exist_ok=True)
         meta_path.write_text(json.dumps(meta, indent=1))
     models = meta["models"]
@@ -333,7 +373,9 @@ def run_study(args, study, sizes, rounds, smoke):
         rng.shuffle(orders)
         folder = study / f"n{size}"
         folder.mkdir(exist_ok=True)
-        jobs = scaled_jobs(base, size)
+        jobs = mix_jobs(base, size, args.mix)
+        if args.mix != "A":
+            print(f"mix {args.mix} at size {size}: {len(jobs)} tasks ({MIXES[args.mix]})")
         for r, seed in enumerate(seeds):
             if smoke and r == 0:
                 continue  # no warm-up round in the smoke test
@@ -373,12 +415,14 @@ def run_study(args, study, sizes, rounds, smoke):
 
 
 def cmd_run(args):
-    name = args.name or f"{datetime.now():%Y%m%d}-{args.policies}-" + "-".join(map(str, args.sizes))
+    mix = "" if args.mix == "A" else f"mix{args.mix}-"
+    name = args.name or f"{datetime.now():%Y%m%d}-{mix}{args.policies}-" + "-".join(map(str, args.sizes))
     run_study(args, RESULTS / name, args.sizes, args.rounds, smoke=False)
 
 
 def cmd_smoke(args):
     args.cooldown = 0
+    args.mix = "A"
     run_study(args, RESULTS / f"smoke-{datetime.now():%Y%m%d-%H%M%S}", [12], 1, smoke=True)
 
 
@@ -419,6 +463,8 @@ def main():
             p.add_argument("--rounds", type=int, default=6, help="measured rounds per size, after one warm-up")
             p.add_argument("--cooldown", type=int, default=20, help="seconds between runs")
             p.add_argument("--name", help="folder under lab-results/ (reuse it to resume)")
+            p.add_argument("--mix", choices=sorted(MIXES), default="A",
+                           help="task set: " + "; ".join(f"{k} = {v}" for k, v in MIXES.items()).replace("%", "%%"))
     p = sub.add_parser("fit")
     p.add_argument("--study", required=True)
     p.add_argument("--per-host", action="store_true", help="one curve per computer instead of per worker count")

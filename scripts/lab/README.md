@@ -40,6 +40,15 @@ py lab_study.py run   --url http://IP:5031 --policies 01-22-33 --sizes 192 --rou
     --models lab-results/calibration/fitted-models.json --name main-192
 ```
 
+Task sets (`--mix`, same total work as A at the same size, so B and C have more, shorter tasks):
+A = template proportions (default), B = without the two largest matrix configurations,
+C = half the matrix tasks. The calibration with A is valid for B and C.
+
+```
+py lab_study.py run --url http://IP:5031 --policies 01-22-33 --sizes 192 --rounds 6 --mix B \
+    --models lab-results/calibration/fitted-models.json --name main-192-B
+```
+
 Pick `--sizes` around 48 x number of computers or more: with fewer tasks the longest matrix
 alone decides the makespan. A run that stops can be resumed with the same command and `--name`.
 Results: `lab-results/NAME/{runs,pairs,summary}.csv` and one JSON per run.
