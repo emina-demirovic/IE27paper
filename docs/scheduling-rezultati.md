@@ -123,6 +123,8 @@ Da bi se videlo da li je razmak do granice gubitak politike ili labavost granice
 
 ### Drugačiji skup zadataka (simulacija, 192 zadatka po radu osnovnog skupa)
 
+Napomena: ovo je prva, okvirna verzija skupova (dopuna je drugačije raspoređena, a FIFO je usrednjen na tri druga redosleda). Konačni skupovi B i C u `lab_study.py --mix` daju nešto manje razlike, na primer na 4 računara i 192 zadatka: B 33 −11% prema FIFO-u, C −20%. Za laboratoriju važe brojevi sa stranice „Granice i prognoze rasporeda".
+
 Kod osnovnog skupa 80% rada su matrice, a dve najveće konfiguracije (148k i 183k) traju 150 s i više. Skupovi sa istim ukupnim radom (osim E): B bez te dve konfiguracije, C sa upola manje matrica, D oba, E osnovni plus tri puta više kratkih RF i Q-learning zadataka. Prosek tri redosleda:
 
 | Skup | Računara | Granica | FIFO | 22 | 33 | 33 vs FIFO | 33 iznad granice |
