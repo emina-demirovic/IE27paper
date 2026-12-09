@@ -202,45 +202,137 @@ def resample(curve, workers):
 
 # --------------------------------------------------------------------------- bound
 
-def lower_bound(tasks, hosts):
-    """Fluid-LP bound for several hosts. hosts: [(host_id, workers, model)].
+def lower_bound(tasks, hosts, pinned=4, time_limit=30.0):
+    """Lower bound on the makespan for several hosts. hosts: [(host_id, workers, model)].
 
-    min C  s.t.  sum_s t_hs <= C for every host,  sum_h sum_s t_hs R_hsF >= W_F,  t >= 0.
+    Plain fluid LP (lp_s):
+        min C  s.t.  sum_s t_hs <= C for every host,  sum_h sum_s t_hs R_hsF >= W_F,  t >= 0,
+    where s runs over the possible running mixes of a host and R_hsF is the rate at which
+    mix s on host h finishes family-F work. It lets every task be cut into pieces and
+    spread over hosts, so it ends with every host finishing at the same moment.
+
+    Whole-task bound (whole_s), a small mixed-integer program on top of the same LP:
+      * every task goes to exactly one host: y_ch copies of each configuration c on host h
+        are integers, and each host must finish the work of the tasks it was given;
+      * the `pinned` longest tasks run on one worker at a time: each is its own family with
+        at most one copy running, and it slows down with the matrices next to it.
+    Every real schedule satisfies both, so this is still a valid bound; inside a host the
+    work stays fluid. If the solver stops at time_limit the proven dual bound is used.
+
+    longest_s is the longest task alone on an otherwise empty host.
+    bound_s = max(lp_s, whole_s, longest_s).
     """
-    import numpy as np
-    from scipy.optimize import linprog
-
-    work, counts = Counter(), Counter()
-    for t in tasks:
-        work[t["Algorithm"]] += t["K"] / 1000
-        counts[t["Algorithm"]] += 1
-    families = sorted(work)
-    columns = []  # (host index, state)
-    for h, (_, workers, _) in enumerate(hosts):
-        columns += [(h, s) for s in states(dict(counts), workers)]
-    n = len(columns) + 1  # last variable is C
-    rows, rhs = [], []
-    for f in families:
-        row = np.zeros(n)
-        for j, (h, s) in enumerate(columns):
-            model = hosts[h][2]
-            if s.get(f):
-                row[j] = -s[f] / model[f][s.get(MATRIX, 0)]
-        rows.append(row)
-        rhs.append(-work[f])
-    for h in range(len(hosts)):
-        row = np.zeros(n)
-        for j, (hj, _) in enumerate(columns):
-            if hj == h:
-                row[j] = 1.0
-        row[-1] = -1.0
-        rows.append(row)
-        rhs.append(0.0)
-    cost = np.zeros(n)
-    cost[-1] = 1.0
-    res = linprog(cost, A_ub=np.array(rows), b_ub=np.array(rhs), bounds=(0, None), method="highs")
-    if res.status != 0:
-        raise ValueError(f"Lower-bound LP failed: {res.message}")
     longest = max(t["K"] / 1000 * min(min(model[t["Algorithm"]][1 if t["Algorithm"] == MATRIX else 0:])
                                       for _, _, model in hosts) for t in tasks)
-    return dict(lp_s=float(res.fun), longest_s=longest, bound_s=max(float(res.fun), longest))
+    plain = _whole_task_bound(tasks, hosts, 0, integral=False, time_limit=time_limit)
+    whole = _whole_task_bound(tasks, hosts, pinned, integral=True, time_limit=time_limit)
+    return dict(lp_s=plain, whole_s=whole, longest_s=longest, bound_s=max(plain, whole, longest))
+
+
+def _whole_task_bound(tasks, hosts, pinned, integral, time_limit):
+    import numpy as np
+    from itertools import combinations
+    from scipy.optimize import Bounds, LinearConstraint, milp
+
+    pinned_tasks = sorted(tasks, key=lambda t: (-t["K"], t["ArrivalIndex"]))[:max(0, pinned)]
+    pinned_ids = {t["ArrivalIndex"] for t in pinned_tasks}
+    configs = Counter((t["Algorithm"], t["K"]) for t in tasks if t["ArrivalIndex"] not in pinned_ids)
+    configs = sorted(configs.items())
+    counts = Counter()
+    for (f, _), n in configs:
+        counts[f] += n
+    families = sorted(counts)
+    H, P = len(hosts), len(pinned_tasks)
+
+    # Variables: t_(h,s,sub) for every column, then y_ch, then z_ih, then C.
+    columns = []
+    for h, (_, workers, _) in enumerate(hosts):
+        subsets = [c for r in range(P + 1) for c in combinations(range(P), r)]
+        bases = [{}] + list(states(dict(counts), workers)) if counts else [{}]
+        for base in bases:
+            for sub in subsets:
+                if 1 <= sum(base.values()) + len(sub) <= workers:
+                    columns.append((h, base, sub))
+    nt, ny, nz = len(columns), len(configs) * H, P * H
+    n = nt + ny + nz + 1
+    y = lambda c, h: nt + c * H + h
+    z = lambda i, h: nt + ny + i * H + h
+    C = n - 1
+
+    def matrices(base, sub):
+        return base.get(MATRIX, 0) + sum(pinned_tasks[i]["Algorithm"] == MATRIX for i in sub)
+
+    rows, lo, hi = [], [], []
+
+    def add(row, low, high):
+        rows.append(row); lo.append(low); hi.append(high)
+
+    for h in range(H):
+        model = hosts[h][2]
+        for f in families:  # work finished on h >= work of the tasks given to h
+            row = np.zeros(n)
+            for j, (hj, base, sub) in enumerate(columns):
+                if hj == h and base.get(f):
+                    row[j] = base[f] / model[f][matrices(base, sub)]
+            for c, ((fc, k), _) in enumerate(configs):
+                if fc == f:
+                    row[y(c, h)] = -k / 1000
+            add(row, 0.0, np.inf)
+        for i, t in enumerate(pinned_tasks):  # pinned task i, if it is on h, finishes there
+            row = np.zeros(n)
+            for j, (hj, base, sub) in enumerate(columns):
+                if hj == h and i in sub:
+                    row[j] = 1.0 / model[t["Algorithm"]][matrices(base, sub)]
+            row[z(i, h)] = -t["K"] / 1000
+            add(row, 0.0, np.inf)
+        row = np.zeros(n)  # time on h <= C
+        for j, (hj, _, _) in enumerate(columns):
+            if hj == h:
+                row[j] = 1.0
+        row[C] = -1.0
+        add(row, -np.inf, 0.0)
+    for c, (_, count) in enumerate(configs):  # every copy goes somewhere
+        row = np.zeros(n)
+        for h in range(H):
+            row[y(c, h)] = 1.0
+        add(row, count, count)
+    for i in range(P):  # every pinned task goes to one host
+        row = np.zeros(n)
+        for h in range(H):
+            row[z(i, h)] = 1.0
+        add(row, 1.0, 1.0)
+    # Identical hosts are interchangeable: order them by assigned work (symmetry breaking).
+    kinds = [(workers, json_key(model)) for _, workers, model in hosts]
+    for h in range(H - 1):
+        if kinds[h] == kinds[h + 1]:
+            row = np.zeros(n)
+            for c, ((_, k), _) in enumerate(configs):
+                row[y(c, h)] += k / 1000
+                row[y(c, h + 1)] -= k / 1000
+            for i, t in enumerate(pinned_tasks):
+                row[z(i, h)] += t["K"] / 1000
+                row[z(i, h + 1)] -= t["K"] / 1000
+            add(row, 0.0, np.inf)
+
+    upper = np.full(n, np.inf)
+    for c, (_, count) in enumerate(configs):
+        for h in range(H):
+            upper[y(c, h)] = count
+    upper[nt + ny:nt + ny + nz] = 1.0
+    integrality = np.zeros(n)
+    if integral:
+        integrality[nt:nt + ny + nz] = 1
+    cost = np.zeros(n)
+    cost[C] = 1.0
+    res = milp(cost, constraints=LinearConstraint(np.array(rows), lo, hi), bounds=Bounds(0, upper),
+               integrality=integrality, options={"time_limit": time_limit, "disp": False})
+    if res.status == 0:
+        return float(res.fun)
+    dual = getattr(res, "mip_dual_bound", None)
+    if dual is not None and np.isfinite(dual):
+        return float(dual)
+    raise ValueError(f"Lower-bound program failed: {res.message}")
+
+
+def json_key(model):
+    return tuple((f, tuple(model[f])) for f in sorted(model))

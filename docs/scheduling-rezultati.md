@@ -105,3 +105,39 @@ Na primer, za `m1600x900` K je bio 13,46 s, a medijana izvršavanja uz druge zad
 Politike FIFO (01), 22 i 33 sada izvršava sam koordinator (`src/Coordinator/Scheduling`), za radnike povezane preko IP adrese. Svaki računar ima svoj broj radnika, svoje matrične slotove (pravilo politike 22) i, za politiku 33, svoju krivu usporenja. Politika 22 ovde je pravilo bez CPU kapije, isto ono koje 33 koristi u simulaciji; redosled matrica je uravnotežen po grupama veličine zbira slotova svih računara. Politika 33 simulira ceo klaster i bira kandidata sa najranijim predviđenim krajem. Svaku njenu odluku `lab_study.py` ponovo izračunava u Pythonu (`cluster_model.py`).
 
 Pokretanje: `scripts/lab/README.md`. Prognoza fluidnog modela (Windows kriva, 6 radnika po računaru, prosek četiri redosleda): sa četiri računara i 192 zadatka FIFO 347,5 s, 22 348,0 s, 33 325,2 s, granica 256,4 s. Na više računara rep serije čini veći deo ukupnog vremena, pa je razmak do granice veći nego na jednom računaru.
+
+### Granica sa celim zadacima i koliko je raspored stvarno blizu nje
+
+`cluster_model.lower_bound` sada daje i strožu granicu (`whole_s`): mali mešovito-celobrojni program na istom fluidnom modelu, u kome svaki zadatak ide na tačno jedan računar, a četiri najduža zadatka rade na jednom radniku i usporavaju se uz matrice pored sebe. I dalje važi za svaki stvarni raspored. Pooštrava granicu samo kad ima malo zadataka po računaru (3 računara, 96 zadataka: 151,6 → 166,5 s; 6 računara, 192: 170,9 → 173,6 s); inače je jednaka fluidnoj.
+
+Da bi se videlo da li je razmak do granice gubitak politike ili labavost granice, pretražen je fiksni redosled zadataka u simulaciji (60 s lokalne pretrage, redosled 1000). Najbolji pronađeni raspored je blizu granice, pa je razmak uglavnom gubitak politike:
+
+| Računara | N | Granica | Pretraga | FIFO | 33 |
+|---|---|---|---|---|---|
+| 1 | 192 | 1025,5 | 1027,2 | 1041,4 | 1045,8* |
+| 4 | 192 | 256,4 | 262,5 | 338,9 | 325,2* |
+| 4 | 384 | 507,2 | 517,9 | 578,4 | 580,5* |
+| 8 | 384 | 253,6 | 269,0 | 359,2 | 327,1* |
+
+\* prosek četiri redosleda iz prognoze.
+
+### Drugačiji skup zadataka (simulacija, 192 zadatka po radu osnovnog skupa)
+
+Kod osnovnog skupa 80% rada su matrice, a dve najveće konfiguracije (148k i 183k) traju 150 s i više. Skupovi sa istim ukupnim radom (osim E): B bez te dve konfiguracije, C sa upola manje matrica, D oba, E osnovni plus tri puta više kratkih RF i Q-learning zadataka. Prosek tri redosleda:
+
+| Skup | Računara | Granica | FIFO | 22 | 33 | 33 vs FIFO | 33 iznad granice |
+|---|---|---|---|---|---|---|---|
+| A osnovni | 4 | 256,4 | 325,7 | 348,0 | 325,2 | 0% | 27% |
+| B bez najvećih matrica | 4 | 229,7 | 264,1 | 245,2 | 237,3 | −10% | 3% |
+| C upola matrica | 4 | 208,5 | 311,2 | 221,3 | 216,0 | −31% | 4% |
+| D oba | 4 | 196,8 | 226,7 | 214,2 | 210,4 | −7% | 7% |
+| E više kratkih | 4 | 285,6 | 403,6 | 348,0 | 324,6 | −20% | 14% |
+| A osnovni | 8 | 150,6 | 222,6 | 231,4 | 200,0 | −10% | 33% |
+| B bez najvećih matrica | 8 | 114,8 | 151,7 | 132,0 | 128,3 | −15% | 12% |
+| C upola matrica | 8 | 150,6 | 215,6 | 178,5 | 178,5 | −17% | 19% |
+| D oba | 8 | 98,4 | 128,7 | 107,3 | 106,8 | −17% | 9% |
+| E više kratkih | 8 | 150,6 | 249,1 | 231,4 | 200,0 | −20% | 33% |
+| A osnovni | 1 | 1025,5 | 1067,5 | 1049,3 | 1045,8 | −2% | 2% |
+| C upola matrica | 1 | 834,1 | 890,0 | 909,9 | 859,0 | −3% | 3% |
+
+Model usporenja zna samo za broj matrica na računaru: RF i Q-learning se u njemu međusobno ne usporavaju, pa su skupovi sa manje matrica u simulaciji verovatno optimističniji nego u stvarnosti. Pre zaključka treba ih izmeriti.

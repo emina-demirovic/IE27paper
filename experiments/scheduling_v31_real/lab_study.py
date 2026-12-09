@@ -128,7 +128,8 @@ def load_models(hosts, path=None):
 
 def bound(tasks, models, hosts):
     try:
-        return cluster_model.lower_bound(tasks, [(h, hosts[h], models[h]["model"]) for h in sorted(hosts)])["bound_s"]
+        return cluster_model.lower_bound(tasks, [(h, hosts[h], models[h]["model"]) for h in sorted(hosts)],
+                                         time_limit=10)["bound_s"]
     except ImportError:
         return None
 
