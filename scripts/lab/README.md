@@ -8,7 +8,7 @@ coordinator and `lab_study.py`; every other computer runs one worker per physica
 ## Once per computer
 
 ```
-git fetch && git switch scheduling_4.0 && git pull
+git fetch && git switch main && git pull
 ```
 
 - .NET 10 SDK (`dotnet --version`).
