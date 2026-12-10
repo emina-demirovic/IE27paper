@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Granice i prognoze rasporeda</title>
+<meta name="claude:search" content="Objašnjenje kako se računaju donje granice vremena serije za raspoređivanje zadataka na više računara: fluidni LP, granica sa celim zadacima i praktična granica iz pretrage, i kako je iz krive usporenja procenjeno trajanje merenja u laboratoriji. Ima interaktivnu lestvicu granica i politika FIFO, 22, 33 i 34 (plan unapred) po broju računara, veličini i skupu zadataka, grafik krive usporenja, tačnost K prediktora i ponovno treniranje, i kalkulator trajanja. Izgleda kao stranica stručnog lista sa formulama i tabelama.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a careful graphics-desk explainer; conclusion first, then the derivation, every number checkable.
+   IDEA: a ruler of seconds: every bound and every policy is a mark on the same line, and the optimum lives in a shaded gap.
+   PICTURE: the interactive ladder for the chosen computers, size and task set; later a slowdown chart and a fluid-vs-real diagram.
+   COLOUR and TYPE: white, ink, one red tab; slate panels; Source Serif 4 titles, Inter text; series blue / orange / aqua.
+   LAYOUT: red tab, headline, ladder with controls; then numbered-by-heading sections, tables ruled, calculator, references. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#eceff1);--mute:light-dark(#5a6168,#9fb0ba);--line:light-dark(#d5dde2,#2a3a44);--panel:light-dark(#e3ecf0,#172630);--red:#e3120b;--s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00b894,#00a888);--gray:light-dark(#8b9298,#76828a);--zone:light-dark(rgba(18,18,18,.10),rgba(236,239,241,.14))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px)}.wrap{max-width:1180px;margin:0 auto}
+.panel{background:var(--panel)}
+.tab{display:inline-block;background:var(--red);color:#fff;font:600 14px Inter;padding:4px 10px;margin-bottom:16px}
+h1,h2{font-family:"Source Serif 4",Georgia,serif;font-weight:600;text-wrap:balance;margin:0 0 14px}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.05;max-width:22ch}
+h2{font-size:clamp(25px,3vw,32px);line-height:1.1;padding-top:16px;border-top:2px solid var(--ink)}
+h3{font-size:17px;margin:22px 0 6px}
+p,li{max-width:70ch}p{margin:0 0 12px}.lead{font-size:18px;color:var(--mute)}
+.top{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:clamp(20px,4vw,48px);align-items:start}
+.ctl{display:flex;flex-wrap:wrap;gap:14px 22px;margin:8px 0 14px}
+.ctl fieldset{border:0;padding:0;margin:0}.ctl legend{font-size:14px;color:var(--mute);margin-bottom:4px}
+.seg{display:flex;flex-wrap:wrap;gap:4px}
+.seg button{min-height:44px;min-width:44px;padding:0 12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:500 15px Inter;cursor:pointer;border-radius:4px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.seg button:disabled{opacity:.35;cursor:default}
+button:focus-visible,a:focus-visible,select:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.lad{display:grid;gap:8px}
+.lr{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr) 5.5em;gap:10px;align-items:center;font-size:15px}
+.lr .v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tr{position:relative;height:18px;background:light-dark(#f1f4f6,#1b2a33);border-radius:2px}
+.zone{position:absolute;top:-7px;bottom:-7px;background:var(--zone);border-inline:1px dashed var(--ink)}
+.bar{position:absolute;left:0;top:3px;bottom:3px;border-radius:0 4px 4px 0}
+.mk{position:absolute;top:-3px;bottom:-3px;width:3px;background:var(--ink);transform:translateX(-1.5px)}
+.mk.thin{width:2px;background:var(--mute)}
+.verdict{font-size:15px;margin-top:12px;color:var(--mute)}
+.nav{display:flex;gap:20px;overflow-x:auto;padding:12px max(5vw,16px);border-block:1px solid var(--line);background:var(--bg)}
+.nav a{flex:none;color:var(--ink);text-decoration:none;font-size:15px}.nav a:hover{color:var(--red)}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:5}}
+.f{font:15px/1.7 ui-monospace,"SF Mono",Menlo,monospace;background:var(--panel);border-left:3px solid var(--ink);padding:12px 14px;margin:12px 0;overflow-x:auto;white-space:pre}
+.band.panel .f{background:var(--bg)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(20px,3vw,40px);align-items:start}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+thead th{border-bottom:2px solid var(--ink);font-weight:600}
+.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cap{font-size:14px;color:var(--mute);margin-top:8px}
+.fig{position:relative;min-height:300px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+figure{margin:12px 0}figure svg.d{width:100%;height:auto;max-width:760px;display:block}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:14px 0;padding:0;list-style:none}
+.flow li{flex:1 1 150px;background:var(--bg);border:1px solid var(--line);padding:10px 12px;font-size:14.5px;position:relative;max-width:none}
+.flow li b{display:block;font-size:15px}
+.calc{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px;align-items:start}
+.big{font-family:"Source Serif 4",serif;font-size:clamp(34px,5vw,48px);line-height:1;font-variant-numeric:tabular-nums}
+.note{border-left:3px solid var(--red);padding:2px 0 2px 12px;margin:12px 0;color:var(--mute)}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere;font-size:.93em}html{scroll-padding-top:72px}
+ol.refs li{margin:6px 0}
+@media(max-width:760px){.top{grid-template-columns:1fr}.lr{grid-template-columns:minmax(0,1fr) 5em}.lr .tr{grid-column:1/-1;grid-row:2}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.bar,.zone,.mk{transition:left .35s,width .35s}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head>
+<body>
+<section class="band"><div class="wrap top">
+  <div>
+    <span class="tab">Raspoređivanje · grana scheduling_4.0</span>
+    <h1>Granica je blizu dostižne: gubitak je u politikama</h1>
+    <p class="lead">Na jednom računaru FIFO, 22 i 33 su 2–6% iznad donje granice. Na četiri računara su 27–36% iznad nje, a raspored na samo 2–6% iznad granice ipak postoji. Politika 34 ga pravi pre puštanja serije. Optimum je u sivoj zoni.</p>
+    <p>Sve na ovoj stranici je simulacija istim modelom usporenja (Windows računar, 6 radnika po računaru), a ne merenje. Kako se dolazi do svakog broja opisano je ispod.</p>
+  </div>
+  <div>
+    <div class="ctl">
+      <fieldset><legend>Računara</legend><div class="seg" id="cH"></div></fieldset>
+      <fieldset><legend>Veličina</legend><div class="seg" id="cN"></div></fieldset>
+      <fieldset><legend>Skup zadataka</legend><div class="seg" id="cM"></div></fieldset>
+    </div>
+    <div class="lad" id="lad" aria-live="polite"></div>
+    <p class="verdict" id="verdict"></p>
+  </div>
+</div></section>
+
+<nav class="nav scroll" aria-label="Sekcije"><a href="#model">Model</a><a href="#lp">Fluidna granica</a><a href="#najduzi">Najduži zadatak</a><a href="#celi">Celi zadaci</a><a href="#prakticna">Praktična granica</a><a href="#vise">Zašto više računara</a><a href="#k">Tačnost K</a><a href="#p34">Politika 34</a><a href="#trajanje">Trajanje u laboratoriji</a><a href="#skupovi">Skupovi A, B, C</a><a href="#ref">Reference</a></nav>
+
+<section class="band" id="model"><div class="wrap">
+  <h2>Model: zadatak napreduje sporije što više matrica radi na istom računaru</h2>
+  <div class="two">
+    <div>
+      <p>Svaki zadatak ima procenu <b>K</b> u milisekundama iz manifesta: koliko traje kad radi bez gužve. Na računaru <i>h</i> zadatak porodice <i>F</i> traje <code>K · s<sub>hF</sub>(m)</code> sekundi po K-sekundi rada, gde je <i>m</i> broj matričnih zadataka koji u tom trenutku rade na istom računaru (matrica broji i sebe).</p>
+      <div class="f">brzina zadatka = 1 / (K · s_hF(m))   dela zadatka u sekundi
+trajanje = ∫ dt, dok zbir brzina·dt ne dostigne 1</div>
+      <p>Usporenje zavisi samo od broja matrica jer one zauzimaju memorijsku propusnost; RF i Q-learning se u modelu međusobno ne usporavaju. Kad se <i>m</i> promeni, svi zadaci na tom računaru odmah menjaju brzinu. Simulator po tom pravilu pomera vreme od događaja do događaja (start ili kraj zadatka).</p>
+      <p>Na jednom računaru je ovaj simulator pogađao izmerena vremena FIFO i 22 na 0–2% (N=96: simulirano 503,3 s, izmereno 503,4 s).</p>
+    </div>
+    <div>
+      <div class="fig" style="min-height:300px"><svg id="curve" role="img" aria-label="Kriva usporenja s(m) za matrice, random forest i Q-learning na Windows računaru sa 6 radnika: sve rastu sa brojem matrica"></svg></div>
+      <p class="cap">Kriva s<sub>F</sub>(m), Windows računar DESKTOP-4DR19JU, 6 radnika, iz 533 izvršavanja serija. Matrica počinje od m=1 jer broji sebe.</p>
+    </div>
+  </div>
+  <div class="scroll"><table><thead><tr><th>Porodica</th><th class="n">m=0</th><th class="n">1</th><th class="n">2</th><th class="n">3</th><th class="n">4</th><th class="n">5</th><th class="n">6</th></tr></thead><tbody id="curveT"></tbody></table></div>
+</div></section>
+
+<section class="band panel" id="lp"><div class="wrap">
+  <h2>Fluidna granica: koliko najmanje vremena treba da se završi sav rad</h2>
+  <div class="two">
+    <div>
+      <p><b>Stanje</b> računara je koliko zadataka iz svake porodice na njemu radi, najviše onoliko koliko ima radnika. U stanju <i>s</i> porodica <i>F</i> završava rad brzinom</p>
+      <div class="f">R_hsF = s_F / s_hF(m_s)      K-sekundi rada u sekundi</div>
+      <p>Svaki raspored, bilo koje politike, provede na svakom računaru neko vreme <i>t<sub>hs</sub></i> u svakom stanju i mora da završi sav rad <i>W<sub>F</sub></i> (zbir K/1000 porodice). Zato je makespan bar rešenje linearnog programa:</p>
+      <div class="f">min C
+uz   Σ_s t_hs ≤ C                 za svaki računar h
+     Σ_h Σ_s t_hs · R_hsF ≥ W_F    za svaku porodicu F
+     t_hs ≥ 0</div>
+      <p>Pošto ga ispunjava svaki stvarni raspored, nijedan raspored ne može biti brži od C. To je ista ideja kao fluidne relaksacije i LP nad konfiguracijama (reference na dnu). Računa ga <code>cluster_model.lower_bound</code> (kolona <code>lp_s</code>) sa SciPy/HiGHS.</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0">Primer: jedan računar, 192 zadatka (skup A)</h3>
+      <p>Rad: matrice 3503,7, RF 878,2, Q-learning 24,1 K-sekundi. LP bira tri stanja:</p>
+      <div id="lpbar" style="display:flex;height:34px;gap:2px;margin:8px 0" role="img" aria-label="LP raspored: 541,5 s u stanju 5 matrica i 1 RF, 382,9 s u stanju 3 matrice i 3 RF, 101,1 s u stanju 5 matrica i 1 Q-learning; ukupno 1025,5 s"></div>
+      <table><thead><tr><th>Stanje</th><th class="n">Vreme</th></tr></thead><tbody>
+        <tr><td>5 matrica + 1 RF</td><td class="n">541,5 s</td></tr>
+        <tr><td>3 matrice + 3 RF</td><td class="n">382,9 s</td></tr>
+        <tr><td>5 matrica + 1 Q-learning</td><td class="n">101,1 s</td></tr>
+        <tr><td><b>Ukupno = granica</b></td><td class="n"><b>1025,5 s</b></td></tr>
+      </tbody></table>
+      <p class="cap">Zašto ne 6 matrica stalno: ukupna brzina matrica raste sa m, ali sve sporije (m/s(m) = 1,21; 2,21; 2,98; 3,35; 3,68; 3,80), a RF uz manje matrica ide brže. LP nalazi najbolju razmenu.</p>
+    </div>
+  </div>
+  <p class="note">LP ne zna da su zadaci celi. Sme da pokrene „pola matrice" na jednom računaru i pola na drugom, i da serija na svim računarima završi u istoj sekundi. Zato je granica, a ne raspored.</p>
+</div></section>
+
+<section class="band" id="najduzi"><div class="wrap">
+  <h2>Granica najdužeg zadatka: serija ne traje kraće od svog najdužeg zadatka</h2>
+  <p>Najveća matrica u skupovima A i C ima K = 182 866 ms. Najbrže što može da radi je sama na računaru (m=1, s=0,824):</p>
+  <div class="f">182,866 K-s × 0,824 = 150,6 s</div>
+  <p>Kad ima mnogo računara i malo zadataka, ovo je najveća granica: na 6 i 8 računara sa 96 zadataka fluidni LP daje 76 i 57 s, a granica je 150,6 s. U skupu B dve najveće matrice su izbačene, pa je najduži zadatak RF od 47 437 ms: 47,4 × 1,065 = 50,5 s.</p>
+</div></section>
+
+<section class="band panel" id="celi"><div class="wrap">
+  <h2>Stroža granica: zadaci su celi i svaki ide na jedan računar</h2>
+  <div class="two">
+    <div>
+      <p>Na isti LP dodata su dva uslova koja važe za svaki stvarni raspored (kolona <code>whole_s</code>):</p>
+      <ul>
+        <li><b>Celi zadaci po računarima.</b> Za svaku konfiguraciju zadatka c celobrojna promenljiva y<sub>ch</sub> kaže koliko njenih kopija ide na računar h. Svaki računar mora da završi rad baš tih zadataka.</li>
+        <li><b>Četiri najduža zadatka rade na jednom radniku.</b> Svaki je posebna „porodica" sa najviše jednom kopijom u radu, z<sub>ih</sub> ∈ {0,1} bira računar, i usporava se uz matrice pored sebe.</li>
+      </ul>
+      <div class="f">Σ_s t_hs·R_hsF ≥ Σ_c y_ch·K_c/1000     za svaki h i F
+Σ_s t_hs·[i ∈ s]/s_hF_i(m_s) ≥ z_ih·K_i/1000
+Σ_h y_ch = broj kopija c,   Σ_h z_ih = 1</div>
+      <p>To je mali mešovito-celobrojni program (14 konfiguracija × broj računara). Identični računari su poređani po dodeljenom radu da solver ne proverava iste rasporede više puta. Ako ne završi za zadato vreme, koristi se dokazana donja granica solvera, pa rezultat i dalje važi.</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0">Gde pomaže</h3>
+      <div class="scroll"><table><thead><tr><th class="n">Računara</th><th class="n">N</th><th class="n">Fluidni LP</th><th class="n">Celi zadaci</th></tr></thead><tbody id="wholeT"></tbody></table></div>
+      <p class="cap">Skup A. Prikazani su samo redovi gde se granice razlikuju; u svim ostalim su jednake. Pomera se samo kad ima malo zadataka po računaru.</p>
+      <p>Mali pomak je i sam rezultat: celobrojnost i nedeljivost najdužih zadataka ne objašnjavaju razmak od 27% na četiri računara. Da li je to labavost granice ili gubitak politike, pokazuje sledeći odeljak.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="prakticna"><div class="wrap">
+  <h2>Praktična granica: raspored koji stvarno postoji</h2>
+  <div class="two">
+    <div>
+      <p>Donja granica kaže „brže ne može". Za drugu stranu treba pravi raspored. Pretraga u simulatoru traži <b>fiksni redosled</b> zadataka: kad se radnik oslobodi (računari redom), uzima prvi preostali zadatak sa liste.</p>
+      <ol>
+        <li>Počinje od boljeg od dva redosleda: FIFO i „najduži prvo".</li>
+        <li>60 s lokalne pretrage: zameni dva zadatka ili jedan premesti, simuliraj, zadrži ako nije gore.</li>
+        <li>Najbolje nađeno vreme je praktična granica za taj redosled pristizanja (seme 1000).</li>
+      </ol>
+      <p>Pretraga zna ceo skup unapred i vidi budućnost u modelu, pa nije politika koja može da radi na koordinatoru. Ali pokazuje da je optimum između donje granice i ovog broja.</p>
+      <div class="f">donja granica  ≤  optimum  ≤  praktična granica  ≤  33, 22, FIFO</div>
+    </div>
+    <div>
+      <div class="scroll"><table><thead><tr><th>Skup</th><th class="n">Računara</th><th class="n">N</th><th class="n">Granica</th><th class="n">Pretraga</th><th class="n">33</th><th class="n">FIFO</th></tr></thead><tbody id="pracT"></tbody></table></div>
+      <p class="cap">Granica i pretraga su za redosled sa semenom 1000; 33 i FIFO su prosek 3–4 redosleda.</p>
+    </div>
+  </div>
+  <p class="note">Politika 34 (ispod) je ova pretraga pretvorena u politiku koju može da pokrene laboratorija. Ispravka prethodnog objašnjenja: razmak do granice na više računara nije zato što je granica sve labavija. Pretraga dolazi na 2–6% od nje. Razmak je gubitak politika: one biraju samo sledeći zadatak i prekasno puštaju velike matrice.</p>
+</div></section>
+
+<section class="band panel" id="vise"><div class="wrap">
+  <h2>Zašto loša odluka na više računara košta više</h2>
+  <figure>
+    <svg class="d" viewBox="0 0 760 260" role="img" aria-label="Na jednom računaru slobodna jezgra ubrzavaju preostale zadatke; na dva računara računar koji je završio stoji dok drugi završava dugu matricu">
+      <defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="currentColor" stroke-width="1.2" opacity=".45"/></pattern></defs>
+      <g font-family="Inter,sans-serif" font-size="13" fill="currentColor">
+        <text x="0" y="18" font-weight="600">Fluidni model: oba računara završavaju u C</text>
+        <text x="0" y="52">Računar 1</text><rect x="90" y="38" width="520" height="22" fill="#257de0"/>
+        <text x="0" y="84">Računar 2</text><rect x="90" y="70" width="520" height="22" fill="#257de0"/>
+        <line x1="610" y1="30" x2="610" y2="100" stroke="currentColor" stroke-width="2"/><text x="616" y="100">C</text>
+        <text x="0" y="146" font-weight="600">Stvarno: duga matrica počela kasno na računaru 2</text>
+        <text x="0" y="180">Računar 1</text><rect x="90" y="166" width="440" height="22" fill="#257de0"/><rect x="530" y="166" width="170" height="22" fill="url(#hatch)" stroke="currentColor" stroke-opacity=".4"/>
+        <text x="540" y="204" font-size="12">jezgra stoje, ne mogu da pomognu</text>
+        <text x="0" y="232">Računar 2</text><rect x="90" y="218" width="430" height="22" fill="#257de0"/><rect x="520" y="218" width="180" height="22" fill="#f47230"/>
+        <text x="526" y="256" font-size="12">poslednja velika matrica</text>
+        <line x1="610" y1="160" x2="610" y2="246" stroke="currentColor" stroke-dasharray="4 4"/>
+        <line x1="700" y1="160" x2="700" y2="246" stroke="currentColor" stroke-width="2"/><text x="706" y="236">kraj</text>
+      </g>
+    </svg>
+    <figcaption class="cap">Šematski. Na jednom računaru bi slobodna jezgra ubrzala tu matricu (manje matrica, manje s(m)); između računara se kapacitet ne preliva.</figcaption>
+  </figure>
+  <ul>
+    <li><b>Rep ostaje, telo se skraćuje.</b> Telo serije je ukupan rad kroz broj računara; rep traje koliko poslednja duga matrica, oko 150–290 s, bez obzira na broj računara.</li>
+    <li><b>Kapacitet se ne preliva.</b> Na jednom računaru manje matrica znači da preostale idu brže, pa se gubitak delimično vrati. Zadatak koji je počeo ne može da pređe na drugi računar.</li>
+    <li><b>Svaki računar ima svoj rep.</b> Serija traje koliko najsporiji; sa više računara je veća šansa da je neki dobio veliku matricu kasno.</li>
+  </ul>
+  <p>Zato raspored koji velike matrice pusti rano i rasporedi ih ravnomerno po računarima (to radi pretraga) stigne blizu granice, a politike koje biraju korak po korak ne stignu.</p>
+</div></section>
+
+<section class="band" id="k"><div class="wrap">
+  <h2>Tačnost K: 8,5% greške po zadatku, 4,6% posle ponovnog treniranja</h2>
+  <div class="two">
+    <div>
+      <p><b>Odakle je K.</b> Za svaku konfiguraciju kNN prediktor (<code>src/ML/runtime_predictor.py</code>, 3 suseda, osobine koda i računara) predvidi trajanje kad zadatak radi sam. Ta predikcija se zatim „povuče" ka medijani izmerenih trajanja iz ranijih serija na Macu sa 10 radnika (<code>attempt_history.py</code>: predikcija vredi kao jedno merenje). Sve kopije iste konfiguracije imaju isti K.</p>
+      <p><b>Sam kNN je slab.</b> Na 14 konfiguracija koje nije video greška za zadatak koji radi sam je u medijani 23%, prosečno 31% (od −43% do +120%). Zato se K oslanja na merenja.</p>
+      <p><b>K zajedno sa krivom.</b> Predviđeno trajanje je <code>K · s<sub>F</sub>(m)</code>. Na Windows računaru (533 serije, 54 912 zadataka; kriva fitovana na polovini serija, provera na drugoj polovini) medijana greške po zadatku je <b>8,5%</b>, a pojedine konfiguracije su sistematski pomerene do 21%.</p>
+      <p><b>Ponovno treniranje.</b> <code>lab_study.py fit</code> sada uz krivu uči i faktor po konfiguraciji (K<sub>model</sub> = K × faktor): kriva i faktori se računaju naizmenično, 4 puta, a faktor je medijana odnosa izmereno / predviđeno. Na istoj proveri greška pada na <b>4,6%</b>, a pristrasnost na ≤ 3%. Ostatak je šum pojedinačnih izvršavanja. Politike 33 i 34 tada dobijaju ispravljen K.</p>
+    </div>
+    <div>
+      <div class="scroll"><table><thead><tr><th>Konfiguracija</th><th class="n">K (ms)</th><th class="n">Pristrasnost sada</th><th class="n">Posle</th><th class="n">Faktor</th></tr></thead><tbody id="kT2"></tbody></table></div>
+      <p class="cap">Windows, provera na serijama koje nisu korišćene za učenje. Pozitivno: zadatak traje duže nego što model kaže. Velike RF konfiguracije su precenjene za 18–21%, a male potcenjene.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band panel" id="p34"><div class="wrap">
+  <h2>Politika 34: plan za celu seriju pre puštanja</h2>
+  <div class="two">
+    <div>
+      <p>Pretraga iz praktične granice pretvorena u politiku. <code>lab_study.py</code> neposredno pre serije politike 34:</p>
+      <ol>
+        <li>uzme zadatke sa ponovo treniranim K i krive računara iz laboratorije;</li>
+        <li>počne od boljeg od redosleda „po dolasku" i „najduži prvo";</li>
+        <li>10 s lokalne pretrage u simulatoru (<code>--plan-seconds</code>): zameni ili premesti zadatke, zadrži ako nije gore;</li>
+        <li>preda seriju koordinatoru kao FIFO, sa zadacima poređanim po planu.</li>
+      </ol>
+      <p>Koordinator slobodne radnike obilazi po WorkerId (<code>&lt;računar&gt;-wNN</code>), pa računare redom po imenu, isto kao simulator. Zato je i raspodela po računarima onakva kakvu plan očekuje. U lokalnom testu zadaci su krenuli tačno redom iz plana.</p>
+      <p><b>Brzina planiranja:</b> jedna simulacija serije traje 1,3 ms (4 računara, 192 zadatka) do 4,9 ms (8, 384), pa za 10 s stane 2 000–7 000 redosleda. Vreme planiranja se upisuje uz rezultat (<code>plan_s</code>) i nije uračunato u vreme serije.</p>
+      <p><b>Razlika od 33:</b> 33 odlučuje kad se radnik oslobodi i proba 3–4 kandidata, a ostatak simulira po pravilu 22. 34 proba hiljade celih redosleda, ali jednom, pa ne reaguje ako stvarnost odstupi od modela.</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0">Koliko pomaže ponovo treniran K</h3>
+      <div class="scroll"><table><thead><tr><th>Skup</th><th class="n">Računara</th><th class="n">FIFO</th><th class="n">33</th><th class="n">33, nov K</th><th class="n">34</th><th class="n">34, nov K</th></tr></thead><tbody id="kpT"></tbody></table></div>
+      <p class="cap">192 zadatka, prosek 2 redosleda. „Istina" je Windows model sa izmerenim faktorima; politike planiraju sa sadašnjim ili sa ponovo treniranim K. 33 dobija 1–2 s, a 34 do 22 s.</p>
+      <h3>Osetljivost na grešku trajanja</h3>
+      <p>Plan se pravi jednom. Kad stvarna trajanja slučajno odstupaju ±10% (A, 4 računara, 192 zadatka), 34 ide sa 262,5 na 287,4 s, a 33 sa 325,2 na 334,7 s. 34 gubi više, ali ostaje brža. Na 6–8 računara sa skupom A prednost 34 uz šum nestaje (6 računara: 222,4 s bez šuma, 253,9 s uz šum, a 33 bez šuma 237,7 s), pa tamo 33 može biti bolja.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="trajanje"><div class="wrap">
+  <h2>Kako je izračunato koliko će trajati merenje na našim računarima</h2>
+  <ol class="flow">
+    <li><b>533 izvršavanja</b>serije na Windows računaru, 6 radnika</li>
+    <li><b>Uzorak po zadatku</b>sekunde/K i prosečan broj matrica na računaru dok je radio</li>
+    <li><b>Kriva s<sub>F</sub>(m)</b>medijana po m, izotona (ne opada), interpolacija</li>
+    <li><b>Simulacija serije</b>sa tom krivom, za svaku politiku i redosled</li>
+    <li><b>Izvršavanje</b>= makespan + 20 s pauze</li>
+    <li><b>Plan</b>= broj izvršavanja × trajanje</li>
+  </ol>
+  <div class="two">
+    <div>
+      <h3>Kriva</h3>
+      <p>Za svaki završen zadatak <code>cluster_model.samples</code> računa odnos stvarnog trajanja i K, i vremenski prosek broja matrica na njegovom računaru dok je radio. Uzorci se grupišu po zaokruženom m, uzima se medijana (m sa bar 10 uzoraka), pa izotona regresija da kriva ne opada. Nedostajuće tačke se linearno interpoliraju, a iznad poslednje izmerene produžavaju poslednjim nagibom.</p>
+      <p>Za računar sa drugim brojem radnika kriva se preračuna po udelu zauzetih jezgara (<code>resample</code>: m radnika od b odgovara m·6/b na Windows krivoj). Posle kalibracije u laboratoriji <code>lab_study.py fit</code> istim postupkom pravi krivu iz vaših izvršavanja i ona zamenjuje Windows krivu.</p>
+      <h3>Broj izvršavanja</h3>
+      <div class="f">kalibracija = (1 zagrevanje + 2 runde) × 2 politike = 6
+glavno      = (1 zagrevanje + 6 rundi) × 4 politike = 28</div>
+      <p>Trajanje izvršavanja je prosek simuliranih vremena politika koje se u tom koraku puštaju (FIFO i 22 u kalibraciji, sve četiri u glavnom), plus 20 s pauze, plus 10 s planiranja za svako od 7 izvršavanja politike 34.</p>
+    </div>
+    <div class="panel" style="padding:18px">
+      <h3 style="margin-top:0">Kalkulator</h3>
+      <div class="ctl">
+        <fieldset><legend>Računara</legend><div class="seg" id="kH"></div></fieldset>
+        <fieldset><legend>Veličina</legend><div class="seg" id="kN"></div></fieldset>
+        <fieldset><legend>Skup</legend><div class="seg" id="kM"></div></fieldset>
+      </div>
+      <div class="big" id="kTot"></div>
+      <p class="cap" style="margin-top:4px">kalibracija + glavno merenje, bez pripreme i smoke testa</p>
+      <table><tbody id="kT"></tbody></table>
+    </div>
+  </div>
+  <p class="note">Ograde: kriva je sa jednog Windows računara; računari u laboratoriji mogu biti brži ili sporiji, pa vremena skaliraju. Model ne vidi pokretanje procesa i HTTP. Skupovi B i C imaju manje matrica, a RF i Q-learning se u modelu ne usporavaju međusobno, pa su njihova vremena verovatno optimistična.</p>
+</div></section>
+
+<section class="band panel" id="skupovi"><div class="wrap">
+  <h2>Skupovi zadataka A, B i C</h2>
+  <p>Sva tri imaju isti ukupan rad K na istoj veličini (± 2%), pa su vremena uporediva. Veličina je broj zadataka skupa A; B i C imaju više kraćih zadataka (<code>lab_study.py run --mix B</code>).</p>
+  <table class="stack"><thead><tr><th>Skup</th><th>Sastav</th><th class="n">Zadataka na 192</th><th class="n">Rad matrica</th></tr></thead><tbody>
+    <tr><td><b>A</b></td><td>Proporcije šablona; deset najvećih matrica (149k i 183k K) traju 150 s i više.</td><td class="n">192</td><td class="n">80%</td></tr>
+    <tr><td><b>B</b></td><td>A bez dve najveće matrične konfiguracije, dopunjeno matricama i RF dok rad ne bude isti.</td><td class="n">253</td><td class="n">61%</td></tr>
+    <tr><td><b>C</b></td><td>A sa upola matrica (ostaje i pola najvećih), dopunjeno RF i Q-learning zadacima.</td><td class="n">284</td><td class="n">34%</td></tr>
+  </tbody></table>
+  <h3>Sve simulirane vrednosti</h3>
+  <div class="scroll"><table><thead><tr><th>Skup</th><th class="n">Računara</th><th class="n">N</th><th class="n">Zadataka</th><th class="n">FIFO</th><th class="n">22</th><th class="n">33</th><th class="n">33 / FIFO</th><th class="n">34</th><th class="n">34, šum 10%</th><th class="n">Granica</th><th class="n">33 iznad granice</th></tr></thead><tbody id="allT"></tbody></table></div>
+  <p class="cap">Sekunde. Skup A prosek 4 redosleda, B i C prosek 3. Granica = max(fluidni LP, celi zadaci, najduži zadatak).</p>
+</div></section>
+
+<section class="band" id="ref"><div class="wrap">
+  <h2>Reference</h2>
+  <ol class="refs">
+    <li>R. McNaughton, „Scheduling with deadlines and loss functions", Management Science, 1959. Granica max(Σp/m, p<sub>max</sub>).</li>
+    <li>R. L. Graham, „Bounds for certain multiprocessing anomalies", Bell System Technical Journal, 1966. List scheduling (FIFO) je najviše (1 − 1/m)·p<sub>max</sub> iznad Σp/m.</li>
+    <li>P. C. Gilmore, R. E. Gomory, „A linear programming approach to the cutting-stock problem", Operations Research, 1961. LP nad konfiguracijama.</li>
+    <li>J. G. Dai, G. Weiss, „A fluid heuristic for minimizing makespan in job shops", Operations Research, 2002. Fluidna relaksacija makespana.</li>
+    <li>D. Bertsimas, D. Gamarnik, J. Sethuraman, „From fluid relaxations to practical algorithms for high-multiplicity job-shop scheduling", Operations Research, 2003.</li>
+    <li>D. P. Bertsekas, J. N. Tsitsiklis, C. Wu, „Rollout algorithms for combinatorial optimization", Journal of Heuristics, 1997. Osnova politike 33.</li>
+    <li>A. Snavely, D. M. Tullsen, „Symbiotic jobscheduling for a simultaneous multithreading processor", ASPLOS, 2000; S. Zhuravlev, S. Blagodurov, A. Fedorova, „Addressing shared resource contention in multicore processors via scheduling", ASPLOS, 2010. Zadaci koji se usporavaju preko deljene memorije.</li>
+  </ol>
+  <p class="cap">Reference su navedene po sećanju; strane i godišta proverite pre citiranja. Kod: <code>experiments/scheduling_v31_real/cluster_model.py</code> (granice, fitovanje), <code>lab_study.py</code> (skupovi, izveštaj), opis u <code>docs/scheduling-rezultati.md</code>.</p>
+</div></section>
+
+<script>
+{
+const D=[["A",1,96,96,489.2,470.8,460.1,454.7,454.7,455.9,457.8],["A",1,192,192,1065.6,1049.3,1045.8,1025.5,1025.5,1028.3,1029.0],["A",1,384,384,2080.2,2067.0,2057.7,2028.8,2028.8,2036.7,2045.8],["A",2,96,96,279.0,245.6,237.1,227.4,227.4,229.3,243.2],["A",2,192,192,571.8,575.6,560.8,512.8,512.8,518.3,520.0],["A",2,384,384,1077.9,1081.5,1062.8,1014.4,1014.4,1033.5,1053.5],["A",3,96,96,225.6,211.7,205.3,151.6,166.5,182.5,216.6],["A",3,192,192,422.0,398.0,383.6,341.8,341.8,348.4,349.8],["A",3,384,384,745.4,739.4,714.5,676.3,676.3,689.7,693.9],["A",4,96,96,198.2,188.6,177.3,113.7,155.4,171.6,199.5],["A",4,192,192,347.5,348.0,325.2,256.4,256.4,262.5,287.4],["A",4,384,384,585.9,588.4,580.5,507.2,507.2,518.7,520.9],["A",6,96,96,182.1,178.5,178.5,75.8,150.6,157.3,180.5],["A",6,192,192,253.3,253.7,237.7,170.9,173.6,222.4,253.9],["A",6,384,384,427.7,434.1,408.8,338.1,338.2,346.6,349.1],["A",8,96,96,169.3,178.5,178.5,56.8,150.6,152.1,169.4],["A",8,192,192,226.8,231.4,200.0,128.2,150.6,194.0,219.4],["A",8,384,384,353.5,355.8,327.1,253.6,253.6,281.1,301.2],["B",1,96,120,450.6,443.8,424.6,416.2,416.2,416.9,418.6],["B",2,96,120,241.0,221.8,211.9,208.1,208.1,211.1,212.4],["B",2,192,253,505.2,493.3,472.5,461.8,461.8,473.4,479.2],["B",3,96,120,173.3,157.9,148.1,138.7,138.7,141.5,145.6],["B",3,192,253,344.4,328.3,315.8,307.9,307.9,317.8,322.2],["B",4,96,120,136.7,121.4,116.2,104.0,104.1,108.5,114.6],["B",4,192,253,266.2,246.1,237.8,230.9,230.9,238.3,241.8],["B",6,96,120,102.5,84.2,84.2,69.4,69.4,73.7,82.8],["B",6,192,253,190.6,165.7,161.6,153.9,153.9,159.1,165.0],["B",8,96,120,82.6,84.2,84.2,52.0,52.0,67.0,80.3],["B",8,192,253,153.7,134.0,130.0,115.5,115.5,122.2,129.0],["C",2,96,132,247.8,195.5,192.2,186.6,186.6,187.6,189.6],["C",2,192,284,453.6,453.4,435.0,416.1,416.1,432.5,449.9],["C",3,96,132,197.4,167.1,167.1,124.4,150.6,151.0,153.1],["C",3,192,284,323.7,297.5,291.3,277.4,277.4,282.7,293.6],["C",4,96,132,186.5,167.1,167.1,93.3,150.6,150.6,149.4],["C",4,192,284,272.4,220.7,216.6,208.0,208.0,214.5,221.2],["C",6,96,132,166.6,178.5,178.5,62.2,150.6,150.6,142.6],["C",6,192,284,234.3,178.5,178.5,138.7,150.6,171.1,198.9],["C",8,96,132,164.0,178.5,178.5,46.6,150.6,150.6,141.9],["C",8,192,284,199.3,178.5,178.5,104.0,150.6,166.7,189.5]]; // [mix,H,N,tasks,FIFO,22,33,lp,bound,34,34 with 10% noise]
+const P={"A-1-192":1027.2,"A-2-192":517.5,"A-4-192":262.5,"A-4-384":517.9,"A-8-192":178.7,"A-8-384":269.0,"B-1-192":927.1,"B-4-192":238.2,"B-8-192":122.0,"C-1-192":835.5,"C-4-192":213.3,"C-8-192":151.6};
+const PB={"B-1-192":923.6,"C-1-192":832.1};
+const LONG={A:150.6,B:50.5,C:150.6};
+const CURVE={"Matrice":[null,0.824,0.905,1.006,1.193,1.36,1.578],"Random forest":[1.065,1.118,1.366,1.655,2.195,2.942,3.689],"Q-learning":[2.38,2.38,2.486,2.856,3.365,4.194,5.022]};
+const $=s=>document.querySelector(s),fmt=v=>v==null?'—':v.toLocaleString('sr-RS',{minimumFractionDigits:1,maximumFractionDigits:1});
+const pct=(a,b)=>{const v=Math.round(100*(a/b-1));return (v>0?'+':v<0?'−':'')+Math.abs(v)+'%'};
+const row=(m,h,n)=>D.find(r=>r[0]===m&&r[1]===h&&r[2]===n);
+const Hs=[...new Set(D.map(r=>r[1]))].sort((a,b)=>a-b),Ns=[96,192,384],Ms=['A','B','C'];
+function seg(el,vals,get,set,label){el.innerHTML=vals.map(v=>`<button type="button" data-v="${v}">${label?label(v):v}</button>`).join('');
+  el.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&!b.disabled){set(isNaN(+b.dataset.v)?b.dataset.v:+b.dataset.v)}});
+  return ()=>el.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v==String(get()))))}
+// ladder
+let st={h:4,n:192,m:'A'};try{Object.assign(st,JSON.parse(localStorage.getItem('bounds-sel')||'{}'))}catch(e){}
+function fix(s){if(!row(s.m,s.h,s.n)){const alt=D.find(r=>r[0]===s.m&&r[1]===s.h)||D.find(r=>r[0]===s.m);s.h=alt[1];s.n=alt[2]}}
+const pH=seg($('#cH'),Hs,()=>st.h,v=>{st.h=v;draw()}),pN=seg($('#cN'),Ns,()=>st.n,v=>{st.n=v;draw()}),pM=seg($('#cM'),Ms,()=>st.m,v=>{st.m=v;draw()});
+function avail(el,ok){el.querySelectorAll('button').forEach(b=>b.disabled=!ok(isNaN(+b.dataset.v)?b.dataset.v:+b.dataset.v))}
+function draw(){fix(st);try{localStorage.setItem('bounds-sel',JSON.stringify(st))}catch(e){}
+  pH();pN();pM();avail($('#cN'),n=>!!row(st.m,st.h,n));avail($('#cH'),h=>D.some(r=>r[0]===st.m&&r[1]===h));
+  const r=row(st.m,st.h,st.n),[,h,n,tasks,fifo,p22,p33,lp,whole,p34]=r,key=`${st.m}-${h}-${n}`,pr=P[key],lng=LONG[st.m];
+  const bound=Math.max(lp,whole,lng),max=Math.max(fifo,p22,p33,p34)*1.04;
+  const items=[['Fluidni LP',lp,'mk thin'],['Celi zadaci',whole,'mk thin'],['Najduži zadatak',lng,'mk thin'],['Praktična (pretraga)',pr,'mk'],['34 (plan)',p34,'bar','var(--s3)'],['33',p33,'bar','var(--s2)'],['22',p22,'bar','var(--s1)'],['FIFO',fifo,'bar','var(--gray)']];
+  const zoneR=Math.min(pr||Infinity,fifo,p22,p33,p34),zone=`<div class="zone" style="left:${bound/max*100}%;width:${Math.max(0,(zoneR-bound)/max*100)}%"></div>`;
+  $('#lad').innerHTML=items.map(([l,v,c,col])=>`<div class="lr"><span>${l}</span><div class="tr">${zone}${v==null?'':c==='bar'?`<div class="bar" style="width:${v/max*100}%;background:${col}"></div>`:`<div class="${c}" style="left:${v/max*100}%"></div>`}</div><span class="v">${v==null?'nije računato':fmt(v)+' s'}</span></div>`).join('');
+  $('#verdict').textContent=`${h} ${h===1?'računar':h<5?'računara':'računara'}, skup ${st.m}, ${tasks} zadataka. Granica ${fmt(bound)} s. 33 je ${pct(p33,bound)} iznad granice i ${pct(p33,fifo)} u odnosu na FIFO.`+(pr?` Pretraga je našla ${fmt(pr)} s (${pct(pr,bound)} iznad granice), pa je optimum u sivoj zoni.`:' Pretraga za ovu kombinaciju nije puštena; siva zona ide do najbolje politike.')+` Politika 34: ${fmt(p34)} s (${pct(p34,fifo)} u odnosu na FIFO).`}
+draw();
+// tables
+$('#curveT').innerHTML=Object.entries(CURVE).map(([k,v])=>`<tr><td>${k}</td>${v.map(x=>`<td class="n">${x==null?'—':x.toLocaleString('sr-RS',{minimumFractionDigits:3})}</td>`).join('')}</tr>`).join('');
+$('#wholeT').innerHTML=D.filter(r=>r[0]==='A'&&r[8]-r[7]>0.05).map(r=>`<tr><td class="n">${r[1]}</td><td class="n">${r[2]}</td><td class="n">${fmt(r[7])}</td><td class="n">${fmt(r[8])}</td></tr>`).join('');
+$('#pracT').innerHTML=Object.entries(P).map(([k,v])=>{const[m,h,n]=k.split('-'),r=row(m,+h,+n),b=r?Math.max(r[7],r[8],LONG[m]):PB[k];
+  return `<tr><td>${m}</td><td class="n">${h}</td><td class="n">${n}</td><td class="n">${fmt(b)}</td><td class="n">${fmt(v)} <small>(${pct(v,b)})</small></td><td class="n">${r?fmt(r[6]):'—'}</td><td class="n">${r?fmt(r[4]):'—'}</td></tr>`}).join('');
+$('#allT').innerHTML=D.map(r=>{const b=Math.max(r[7],r[8],LONG[r[0]]);return `<tr><td>${r[0]}</td><td class="n">${r[1]}</td><td class="n">${r[2]}</td><td class="n">${r[3]}</td><td class="n">${fmt(r[4])}</td><td class="n">${fmt(r[5])}</td><td class="n">${fmt(r[6])}</td><td class="n">${pct(r[6],r[4])}</td><td class="n">${fmt(r[9])}</td><td class="n">${fmt(r[10])}</td><td class="n">${fmt(b)}</td><td class="n">${pct(r[6],b)}</td></tr>`}).join('');
+const KF=[["m832x275",8388,7,0,1.063],["m960x245",12698,-8,0,0.916],["m1216x450",41511,1,-1,1.004],["m1344x445",54784,-2,0,0.981],["m1536x945",148853,8,-1,1.087],["m1600x900",182866,-3,0,0.971],["cp5000",391,9,3,1.069],["cp25000",878,-5,1,0.946],["rf420",2397,18,2,1.166],["rf1050",3192,8,1,1.071],["rf6800",9725,-11,-1,0.905],["rf11200",13833,-10,-1,0.912],["rf35500",41009,-18,-1,0.831],["rf40000",47437,-21,-1,0.798]];
+const sg=v=>(v>0?'+':v<0?'−':'')+Math.abs(v)+'%';
+$('#kT2').innerHTML=KF.map(r=>`<tr><td>${r[0]}</td><td class="n">${r[1].toLocaleString('sr-RS')}</td><td class="n">${sg(r[2])}</td><td class="n">${sg(r[3])}</td><td class="n">×${r[4].toLocaleString('sr-RS',{minimumFractionDigits:3})}</td></tr>`).join('');
+const KP=[["A",4,316.9,315.9,314.7,266.5,259.9],["A",8,225.2,208.3,206.9,205.3,193.0],["B",4,250.4,229.1,227.4,229.6,230.2],["B",8,142.7,124.9,123.5,119.9,116.8],["C",4,269.8,197.8,197.7,201.0,201.4],["C",8,196.7,174.9,174.9,182.2,160.2]];
+$('#kpT').innerHTML=KP.map(r=>`<tr><td>${r[0]}</td>${r.slice(1).map((v,i)=>`<td class="n">${i?fmt(v):v}</td>`).join('')}</tr>`).join('');
+// LP bar
+$('#lpbar').innerHTML=[[541.5,'5M+1RF','var(--s1)'],[382.9,'3M+3RF','var(--s3)'],[101.1,'5M+1Q','var(--s2)']].map(([v,l,c])=>`<div style="flex:${v};background:${c};color:#fff;font:600 13px Inter;display:flex;align-items:center;padding-left:6px;overflow:hidden;white-space:nowrap">${l}</div>`).join('');
+// calculator
+let k={h:4,n:192,m:'A'};try{Object.assign(k,JSON.parse(localStorage.getItem('bounds-calc')||'{}'))}catch(e){}
+const qH=seg($('#kH'),Hs,()=>k.h,v=>{k.h=v;calc()}),qN=seg($('#kN'),Ns,()=>k.n,v=>{k.n=v;calc()}),qM=seg($('#kM'),Ms,()=>k.m,v=>{k.m=v;calc()});
+const mins=s=>s<5400?`${Math.round(s/60)} min`:`${(s/3600).toFixed(1).replace('.',',')} h`;
+function calc(){fix(k);try{localStorage.setItem('bounds-calc',JSON.stringify(k))}catch(e){}
+  qH();qN();qM();avail($('#kN'),n=>!!row(k.m,k.h,n));avail($('#kH'),h=>D.some(r=>r[0]===k.m&&r[1]===h));
+  const r=row(k.m,k.h,k.n),cal=(r[4]+r[5])/2+20,mainAvg=(r[4]+r[5]+r[6]+r[9])/4,main=mainAvg+20,tot=6*cal+28*main+7*10;
+  $('#kTot').textContent=mins(tot);
+  $('#kT').innerHTML=[['Zadataka u seriji',r[3]],['Kalibracija: 6 × ('+fmt((r[4]+r[5])/2)+' + 20 s)',mins(6*cal)],['Glavno: 28 × ('+fmt(mainAvg)+' + 20 s) + 7 × 10 s plana',mins(28*main+70)]].map(([a,b])=>`<tr><td>${a}</td><td class="n">${b}</td></tr>`).join('')}
+calc();
+// curve chart
+const svg=$('#curve'),col={"Matrice":'var(--s2)',"Random forest":'var(--s1)',"Q-learning":'var(--s3)'};
+function drawCurve(){const W=svg.clientWidth,H=svg.clientHeight;if(!W||!H)return;const small=W<520,L=small?34:44,R=small?96:120,T=12,B=34,ymax=5.5;
+  const x=m=>L+m*(W-L-R)/6,y=v=>T+(1-v/ymax)*(H-T-B);let s='';
+  for(let v=0;v<=5;v++)s+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" opacity=".12"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end" font-size="12" fill="currentColor" opacity=".7">${v}</text>`;
+  for(let m=0;m<=6;m++)s+=`<text x="${x(m)}" y="${H-B+18}" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">${m}</text>`;
+  s+=`<text x="${(L+W-R)/2}" y="${H-4}" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">matrica na računaru (m)</text>`;
+  const ends=[];
+  for(const[k,v]of Object.entries(CURVE)){const pts=v.map((u,m)=>u==null?null:[x(m),y(u)]).filter(Boolean);
+    s+=`<polyline points="${pts.map(p=>p.join(',')).join(' ')}" fill="none" stroke="${col[k]}" stroke-width="2"/>`+pts.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="${col[k]}" stroke="var(--bg)" stroke-width="2"><title>${k}</title></circle>`).join('');
+    ends.push([pts[pts.length-1][1],k])}
+  ends.sort((a,b)=>a[0]-b[0]);for(let i=1;i<ends.length;i++)if(ends[i][0]-ends[i-1][0]<16)ends[i][0]=ends[i-1][0]+16;
+  for(const[yy,k]of ends)s+=`<text x="${W-R+8}" y="${yy+4}" font-size="${small?11:13}" fill="currentColor">${small?k.split(' ')[0]:k}</text>`;
+  svg.innerHTML=s}
+const ro=new ResizeObserver(drawCurve);ro.observe(svg);
+}
+</script>
+</body>
+</html>

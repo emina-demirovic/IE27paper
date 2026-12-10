@@ -5,8 +5,16 @@ namespace Coordinator.Services;
 
 public sealed class WorkerRegistry
 {
-    private static readonly TimeSpan OnlineTimeout =
-        TimeSpan.FromSeconds(15);
+    private readonly TimeSpan OnlineTimeout;
+
+    public WorkerRegistry() : this(TimeSpan.FromSeconds(15)) { }
+
+    public WorkerRegistry(TimeSpan onlineTimeout)
+    {
+        if (onlineTimeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(onlineTimeout));
+        OnlineTimeout = onlineTimeout;
+    }
 
     private readonly ConcurrentDictionary<string, WorkerStatusResponse> _workers =
         new();
@@ -64,7 +72,7 @@ public sealed class WorkerRegistry
         return _workers.Values
             .Where(worker =>
                 now - worker.LastHeartbeatAtUtc <= OnlineTimeout)
-            .OrderBy(worker => worker.WorkerId)
+            .OrderBy(worker => worker.WorkerId, StringComparer.Ordinal)
             .Select(worker => new WorkerStatusResponse
             {
                 WorkerId = worker.WorkerId,
@@ -83,7 +91,7 @@ public sealed class WorkerRegistry
         return _workers.Values
             .Where(worker =>
                 now - worker.LastHeartbeatAtUtc <= OnlineTimeout)
-            .OrderBy(worker => worker.WorkerId)
+            .OrderBy(worker => worker.WorkerId, StringComparer.Ordinal)
             .Select(worker => new WorkerStatusResponse
             {
                 WorkerId = worker.WorkerId,
@@ -108,7 +116,7 @@ public sealed class WorkerRegistry
                 LastHeartbeatAtUtc = worker.LastHeartbeatAtUtc,
                 IsOnline = now - worker.LastHeartbeatAtUtc <= OnlineTimeout
             })
-            .OrderBy(worker => worker.WorkerId)
+            .OrderBy(worker => worker.WorkerId, StringComparer.Ordinal)
             .ToArray();
     }
 
