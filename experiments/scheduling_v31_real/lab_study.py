@@ -11,7 +11,9 @@ the coordinator gives a task only to a worker of its planned computer.
   python lab_study.py smoke  --url http://COORDINATOR:5031
   python lab_study.py run    --url http://COORDINATOR:5031 --sizes 96 192 --rounds 6   (FIFO, 22, 33, 34)
   python lab_study.py run    --url http://COORDINATOR:5031 --sizes 192 --mix C
-  python lab_study.py fit    --study lab-results/NAME
+  python lab_study.py fit    --study lab-results/NAME [lab-results/NAME2 ...] [--out FILE]
+  python lab_study.py record --study lab-results/NAME [...]   (add to benchmarks/data/attempts.csv)
+  python lab_study.py fit    --study lab-results/NAME --from-dataset   (learn from all recorded lab runs)
   python lab_study.py report --study lab-results/NAME
   python lab_study.py abort  --url http://COORDINATOR:5031
 
@@ -489,21 +491,125 @@ def cmd_smoke(args):
     run_study(args, RESULTS / f"smoke-{datetime.now():%Y%m%d-%H%M%S}", [12], 1, smoke=True)
 
 
-def cmd_fit(args):
-    study = Path(args.study)
-    meta = json.loads((study / "study.json").read_text())
+def load_fit_results(study):
+    """Finished runs of one study, with each task's kMs reset to the template K."""
     results = []
-    for path in sorted(study.glob("n*/r[0-9][0-9]-*.json")):
+    for path in sorted(Path(study).glob("n*/r[0-9][0-9]-*.json")):
         result = json.loads(path.read_text())
         # Runs may have been submitted with retrained K: fit against the template K.
         base = {j["TaskId"]: j["K"] for j in json.loads(path.with_name(path.stem[:3] + ".json").read_text())}
         for t in result["tasks"]:
             t["kMs"] = base[t["name"]]
         results.append(result)
+    return results
+
+
+# --------------------------------------------------------------------------- shared dataset
+
+LAB_SOURCE = "lab"
+
+
+def dataset_rows(study, path, result, manifest, hosts):
+    """Rows of benchmarks/data/attempts.csv for one finished lab batch: one per task.
+
+    source 'lab' keeps them apart from the single-computer series (source 'scheduling',
+    host 'danilo-mac'), whose frozen forecasts filter on both. host_id is the lab HostId,
+    worker_count the workers of that computer, active_*_before what ran on that computer
+    when the task started, predicted_ms the template K, dispatch_s / completion_s seconds
+    from the batch release. analysis_json is the TaskAnalyzer output, so the runtime
+    predictor can train on these rows like on the others.
+    """
+    import hashlib
+    from datetime import timedelta
+    import attempt_history
+    jobs = {j["TaskId"]: j for j in manifest}
+    digest = hashlib.sha256(path.with_name(path.stem[:3] + ".json").read_bytes()).hexdigest()
+    released = datetime.fromisoformat(result["releasedAtUtc"])
+    at = lambda seconds: None if seconds is None else (released + timedelta(seconds=seconds)).isoformat()
+    tasks = sorted(result["tasks"], key=lambda t: (t["startedSeconds"] is None, t["startedSeconds"] or 0))
+    rows = []
+    for index, t in enumerate(tasks):
+        j = jobs[t["name"]]
+        before = [o for o in tasks if o["hostId"] == t["hostId"] and o is not t and t["startedSeconds"] is not None
+                  and o["startedSeconds"] is not None and o["startedSeconds"] <= t["startedSeconds"]
+                  and (o["finishedSeconds"] is None or o["finishedSeconds"] > t["startedSeconds"])]
+        rows.append(dict(
+            source=LAB_SOURCE, experiment_id=f"{result['batchId']}/{t['name']}", attempt=t["attempt"],
+            run_id=result["batchId"], status=t["status"], host_id=t["hostId"], worker_id=t["workerId"],
+            worker_count=hosts.get(t["hostId"]), budget=sum(hosts.values()), p=1,
+            execution_duration_ms=t["executionDurationMs"], dispatch_s=t["startedSeconds"],
+            completion_s=t["finishedSeconds"], dispatched_at_utc=at(t["startedSeconds"]),
+            finished_at_utc=at(t["finishedSeconds"]), source_result=str(path.resolve().relative_to(HERE.parents[1])),
+            manifest_sha256=digest, pair=int(path.stem[1:3]), task_id=t["name"], algorithm=j["Algorithm"],
+            environment=j["Environment"], max_steps=j["MaxSteps"], seed=j["Seed"],
+            analysis_json=attempt_history.analysis_json(j["Algorithm"], j["Environment"], j["MaxSteps"], j["Seed"]),
+            policy=result["policy"], policy_label=LABEL.get(result["policy"]), arrival_index=j["ArrivalIndex"],
+            dispatch_index=index, active_workers_before=len(before),
+            active_matrices_before=sum(o["algorithm"] == cluster_model.MATRIX for o in before),
+            active_forests_before=sum(o["algorithm"] == "random-forest" for o in before),
+            predicted_ms=j["K"], sample_stale="true"))
+    return rows
+
+
+def cmd_record(args):
+    import attempt_history
+    total = added = 0
+    for name in args.study:
+        study = Path(name)
+        hosts = json.loads((study / "study.json").read_text())["hosts"]
+        rows = []
+        for path in sorted(study.glob("n*/r[0-9][0-9]-*.json")):
+            manifest = json.loads(path.with_name(path.stem[:3] + ".json").read_text())
+            rows += dataset_rows(study, path, json.loads(path.read_text()), manifest, hosts)
+        total += len(rows)
+        print(f"{study}: {len(rows)} task rows", flush=True)
+        if not args.dry_run:
+            added += attempt_history.record(rows, Path(args.dataset) if args.dataset else None)
+    print(f"{total} rows, {added} new" + (" (dry run, nothing written)" if args.dry_run else
+                                         f" -> {args.dataset or attempt_history.DATASET}"))
+
+
+def load_dataset_results(hosts, dataset=None):
+    """Lab rows of attempts.csv as fit() input, one result per batch. A row is used when its
+    computer has the same number of workers now: the per-host curves depend only on what
+    runs on that computer, not on the rest of the cluster."""
+    import io
+    import attempt_history
+    from collections import defaultdict
+    csv.field_size_limit(1 << 30)
+    runs = defaultdict(list)
+    with Path(dataset or attempt_history.DATASET).open(newline="", encoding="utf-8-sig") as stream:
+        for row in csv.DictReader(stream):
+            if (row["source"] != LAB_SOURCE or row["status"] != "Completed" or row["attempt"] != "1"
+                    or str(hosts.get(row["host_id"])) != row["worker_count"]):
+                continue
+            runs[row["run_id"]].append(dict(name=row["task_id"], algorithm=row["algorithm"], hostId=row["host_id"],
+                                            startedSeconds=float(row["dispatch_s"]),
+                                            finishedSeconds=float(row["completion_s"]),
+                                            kMs=float(row["predicted_ms"])))
+    return [dict(tasks=tasks) for _, tasks in sorted(runs.items())]
+
+
+def cmd_fit(args):
+    studies = [Path(s) for s in args.study]
+    meta = json.loads((studies[0] / "study.json").read_text())
+    results = []
+    if args.from_dataset:
+        results = load_dataset_results(meta["hosts"], args.dataset)
+        print(f"attempts.csv: {len(results)} lab runs on computers with the same worker counts as {studies[0]}")
+        studies = []
+    for study in studies:
+        hosts = json.loads((study / "study.json").read_text())["hosts"]
+        if hosts != meta["hosts"]:
+            raise SystemExit(f"{study}: computers or worker counts differ from {studies[0]} "
+                             f"({hosts} vs {meta['hosts']}); fit them separately.")
+        found = load_fit_results(study)
+        print(f"{study}: {len(found)} runs")
+        results += found
     if not results:
-        raise SystemExit("No finished runs in this study.")
+        raise SystemExit("No finished runs in these studies.")
     models = cluster_model.fit(results, meta["hosts"], pool=not args.per_host, k_factors=not args.no_k_factors)
-    out = study / "fitted-models.json"
+    out = Path(args.out) if args.out else studies[0] / "fitted-models.json"
     out.write_text(json.dumps(models, indent=1))
     for host, m in models.items():
         print(host, {f: [round(v, 2) for v in c] for f, c in m["model"].items()})
@@ -541,11 +647,20 @@ def main():
             p.add_argument("--mix", choices=sorted(MIXES), default="A",
                            help="task set: " + "; ".join(f"{k} = {v}" for k, v in MIXES.items()).replace("%", "%%"))
     p = sub.add_parser("fit")
-    p.add_argument("--study", required=True)
+    p.add_argument("--study", required=True, nargs="+", help="one or more study folders with the same computers")
+    p.add_argument("--out", help="where to write the models; default: fitted-models.json in the first study")
+    p.add_argument("--from-dataset", action="store_true",
+                   help="learn from every lab run recorded in attempts.csv (lab_study.py record) instead of "
+                        "the study folders; --study then only names the computers and worker counts")
+    p.add_argument("--dataset", help="attempts.csv to use; default: benchmarks/data/attempts.csv")
     p.add_argument("--per-host", action="store_true", help="one curve per computer instead of per worker count")
     p.add_argument("--no-k-factors", action="store_true", help="fit only the curves, keep the template K")
     p = sub.add_parser("report")
     p.add_argument("--study", required=True)
+    p = sub.add_parser("record", help="add finished lab runs to attempts.csv, the shared training data")
+    p.add_argument("--study", required=True, nargs="+")
+    p.add_argument("--dataset", help="attempts.csv to write; default: benchmarks/data/attempts.csv")
+    p.add_argument("--dry-run", action="store_true", help="build the rows, write nothing")
     args = parser.parse_args()
     globals()[f"cmd_{args.command}"](args)
 

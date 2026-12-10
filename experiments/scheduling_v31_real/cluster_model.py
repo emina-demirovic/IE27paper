@@ -212,7 +212,9 @@ def fit(results, workers_of, pool=True, k_factors=True, iterations=4):
             curve = curves[key, family][0]
             low = int(min(max(m, 0), len(curve) - 1))
             high = min(low + 1, len(curve) - 1)
-            ratios[cfg].append(ratio / (curve[low] + (curve[high] - curve[low]) * (m - low)))
+            # The curves were fitted on ratio / factor, so the residual is taken against the
+            # current factor too; without it every step would multiply the old factor in again.
+            ratios[cfg].append(ratio / factor[cfg] / (curve[low] + (curve[high] - curve[low]) * (m - low)))
         factor = defaultdict(lambda: 1.0, {cfg: round(factor[cfg] * statistics.median(v), 6)
                                            for cfg, v in ratios.items() if len(v) >= 10})
     models = {}
