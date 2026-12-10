@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lab: FIFO, 22, 33, 34 i 35</title>
+<meta name="claude:search" content="Uputstvo za laboratoriju: kako se pokreće koordinator, radnici na više računara i merenje politika raspoređivanja FIFO, 22, 33, 34 i 35 na skupovima zadataka A, B i C. Na vrhu su rezultati merenja od 9. i 10. 12. (politika 35 oko 24% brža od FIFO-a), ispravka K fita i sledeće merenje. Ima polje za IP adresu koordinatora koje popunjava sve komande, dugmad za kopiranje, plan dana, prognozu iz simulacije, rešavanje problema i pregled šta se pokreće na računaru sa koordinatorom a šta na radnicima. Izgleda kao radni list ili runbook.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm lab runbook, precise, nothing decorative.
+   IDEA: an instrument panel for tomorrow's session: one dial (the coordinator IP) sets every command.
+   PICTURE: the lab network, coordinator in the middle, worker computers around it, live with the IP.
+   COLOUR and TYPE: aluminium, black, one orange pointer; Geist + Geist Mono for commands.
+   LAYOUT: IP field and network on top, then numbered steps, plan, forecast, troubleshooting. */
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#fff,#1d1f22);--ink:light-dark(#111,#ececec);--mute:light-dark(#5b5f66,#a2a6ad);--line:light-dark(#cfd2d6,#33363b);--acc:#ff4f00;--code:light-dark(#f4f5f6,#0f1012)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-weight:600;font-size:clamp(30px,4.4vw,46px);line-height:1.05;margin:0 0 12px;text-wrap:balance}
+h2{font-weight:600;font-size:26px;line-height:1.15;margin:0 0 14px;text-wrap:balance}
+h3{font-size:17px;margin:22px 0 6px}
+p{max-width:70ch;margin:0 0 12px}
+.lead{color:var(--mute);font-size:17px}
+.top{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:32px;align-items:center}
+.ip{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-top:18px}
+.ip label{font-weight:500;display:block;margin-bottom:6px}
+.ip input{font:16px "Geist Mono",monospace;width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--code);color:var(--ink)}
+.ip input:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.ip small{color:var(--mute);display:block;margin-top:6px}
+.fig{position:relative;min-height:340px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.nav{display:flex;gap:18px;overflow-x:auto;padding:12px max(5vw,16px);border-block:1px solid var(--line);background:var(--card)}
+.nav a{flex:none;color:var(--ink);text-decoration:none;font-size:15px}.nav a:hover{color:var(--acc)}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:5}}
+.step{display:grid;grid-template-columns:52px minmax(0,1fr);gap:16px;padding:22px 0;border-top:1px solid var(--line)}
+.num{width:40px;height:40px;border-radius:50%;border:2px solid var(--acc);display:grid;place-items:center;font-weight:600;color:var(--acc)}
+.cmd{position:relative;margin:8px 0}
+.cmd .os{font-size:13px;color:var(--mute);margin-bottom:3px}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:12px 84px 12px 12px;margin:0;overflow-x:auto;font:14px/1.5 "Geist Mono",monospace}
+.copy{position:absolute;right:6px;bottom:6px;min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font:500 13px Geist,sans-serif;cursor:pointer}
+.copy.ok{border-color:var(--acc);color:var(--acc)}
+code{font-family:"Geist Mono",monospace;font-size:.92em;overflow-wrap:anywhere}
+.note{border-left:3px solid var(--acc);padding:4px 0 4px 12px;color:var(--mute);margin:10px 0;max-width:72ch}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
+ul{padding-left:20px;margin:6px 0}li{margin:4px 0;max-width:70ch}
+table{border-collapse:collapse;width:100%;background:var(--card);font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--mute)}td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bars{display:grid;gap:14px}
+.grp b{font-weight:500}.row{display:grid;grid-template-columns:72px minmax(0,1fr) 64px;gap:8px;align-items:center;font-size:14px}
+.track{height:14px;background:var(--code);border-radius:3px;position:relative}
+.fill{height:100%;border-radius:0 4px 4px 0}
+.tick{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;color:var(--mute);margin:8px 0 14px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:6px}
+details{margin-top:10px}summary{cursor:pointer;font-weight:500;min-height:32px}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:72px}
+@media(max-width:760px){.top{grid-template-columns:1fr}.step{grid-template-columns:1fr}.num{width:34px;height:34px}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.flow{stroke-dasharray:5 7;animation:f 1.4s linear infinite}@keyframes f{to{stroke-dashoffset:-24}}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head>
+<body>
+<section class="band"><div class="wrap top">
+  <div>
+    <h1>Laboratorija: FIFO, 22, 33, 34 i 35 na više računara</h1>
+    <p class="lead">FIFO, 22 i 33 izvršava sam koordinator, svestan na kom računaru je koji radnik; planove politika 34 i 35 pravi <code>lab_study.py</code> pre serije, a 35 određuje i računar za svaki zadatak. Jedan računar pokreće koordinator i merenje, a ostali po jednog radnika na svako fizičko jezgro. Grana: <code>scheduling_4.1</code>.</p>
+    <div class="ip">
+      <label for="ipIn">IP adresa koordinatora</label>
+      <input id="ipIn" value="192.168.1.10" inputmode="decimal" autocomplete="off" spellcheck="false">
+      <small>Upišite adresu koju ispiše start-coordinator; sve komande ispod se same ažuriraju.</small>
+    </div>
+  </div>
+  <div class="fig" aria-label="Mreža: koordinator i računari sa radnicima"><svg id="net"></svg></div>
+</div></section>
+
+<nav class="nav scroll" aria-label="Sekcije">
+  <a href="#merenja">Merenja 9–10. 12.</a><a href="#priprema">Priprema</a><a href="#koraci">Pokretanje</a><a href="#skupovi">Skupovi B i C</a><a href="#plan">Plan dana</a><a href="#politike">Politike</a><a href="#prognoza">Prognoza</a><a href="#rezultati">Rezultati</a><a href="#problemi">Problemi</a><a href="#gde">Šta se gde pokreće</a>
+</nav>
+
+<section class="band" id="merenja" style="background:var(--card)"><div class="wrap">
+  <h2>Merenja 9. i 10. 12.: politika 35 je oko 24% brža od FIFO-a</h2>
+  <p>4 računara: DESKTOP-2IBG51N, DESKTOP-4DR19JU i DESKTOP-UHQMUNR sa po 6 radnika, plus MacBook Air. Skup A, 144 zadatka. Prosečno vreme serije u sekundama.</p>
+  <div class="scroll"><table class="stack"><thead><tr><th>Merenje</th><th>Postavka</th><th class="n">FIFO</th><th class="n">22</th><th class="n">33</th><th class="n">34</th><th class="n">35</th><th>35 prema FIFO-u</th></tr></thead><tbody>
+    <tr><td><code>glavno</code> (9. 12.)</td><td>Mac sa 9 radnika, 4 runde</td><td class="n">213,3</td><td class="n">218,0</td><td class="n">216,0</td><td class="n">215,9</td><td class="n">—</td><td>— (nema značajne razlike)</td></tr>
+    <tr><td><code>glavno-mac4</code></td><td>Mac sa 4 radnika, zajednički model za tri Windows računara, 3 runde</td><td class="n">224,2</td><td class="n">233,4</td><td class="n">212,0</td><td class="n">239,8</td><td class="n">190,4</td><td>−33,8 s (−15%), CI [12, 55], 3/3</td></tr>
+    <tr><td><code>glavno-perhost</code></td><td>model po računaru (<code>--per-host</code>), bez 34, 3 runde</td><td class="n">234,3</td><td class="n">233,9</td><td class="n">230,2</td><td class="n">—</td><td class="n"><b>178,8</b></td><td><b>−55,5 s (−24%), CI [26, 85], 3/3</b>; prema 33: −51,4 s, CI [44, 59], 3/3</td></tr>
+  </tbody></table></div>
+  <div class="grid2" style="margin-top:18px">
+    <div class="box"><h3 style="margin-top:0">Šta smo naučili</h3><ul>
+      <li><b>Mac sa 4 radnika:</b> trajanje/K za matrice palo je sa ~0,7 (9 radnika) na 0,35. Mac je oko 3,5 puta brži od Windows računara po zadatku.</li>
+      <li><b>Windows računari nisu isti:</b> UHQMUNR je primetno sporiji (q-learning 3,56 prema 2,7; random-forest 2,48 prema 1,45–1,85). Zajednički model mu je davao previše posla. <code>fit --per-host</code> to ispravlja: u glavno-perhost su svi računari zauzeti 80–94% vremena (FIFO 48–74%).</li>
+      <li><b>34 (samo redosled)</b> je u svim merenjima najgora ili jednaka FIFO-u. Bez izbora računara mala greška u K šalje velike zadatke na pogrešan računar. Iz daljih merenja je izostavljamo (<code>--policies 01-22-33-35</code>).</li>
+      <li><b>22 i 33</b> se ne razlikuju značajno od FIFO-a.</li>
+    </ul></div>
+    <div class="box"><h3 style="margin-top:0">Ispravka K fita (10. 12.)</h3><ul>
+      <li>U <code>cluster_model.fit</code> se faktor K po konfiguraciji računao iz <code>trajanje / kriva</code>, a krive se fituju na <code>trajanje / faktor</code>. Stari faktor se zato u svakoj iteraciji ponovo množio (cp5000 ×1,86 umesto ~1,16, rf40000 ×0,53 umesto ~0,85): mali zadaci su bili precenjeni, a veliki potcenjeni.</li>
+      <li>Posle ispravke, out-of-sample na stvarnim planovima politike 35: greška trajanja po zadatku pala je sa ±22% na <b>±5,5%</b>, a predviđeno ukupno vreme je na oko ±5% od izmerenog (167/177, 171/180, 171/179 s).</li>
+      <li>Sva merenja do sada (33, 34 i 35) rađena su sa pogrešnim faktorima. Sa ispravljenim modelom planer za iste zadatke predviđa oko 153–161 s. To je za sada samo prognoza, koju treba potvrditi merenjem.</li>
+      <li>K faktori posebno po računaru su provereni i odbačeni: posle ispravke su ≈1,00 (±5%) i ne poboljšavaju model.</li>
+    </ul></div>
+  </div>
+  <h3>Odakle dolazi K i šta uči iz laboratorije</h3>
+  <ul>
+    <li><b>Šablonski K</b> (<code>predictions-b10-p1.json</code>, zamrznut) je medijana izmerenih trajanja iz 165 serija na <code>danilo-mac</code> sa 10 radnika: prvo medijana po seriji, pa po politici. Procena TaskAnalyzer + kNN prediktora ulazi kao jedna dodatna serija, pa ima težinu 1/166. Analizator praktično odlučuje samo za tip zadatka koji nikad nije puštan.</li>
+    <li><b><code>fit</code></b> uči krivu usporenja po računaru i K faktor po tipu zadatka za laboratorijski hardver. To je dotreniravanje K za laboratoriju.</li>
+    <li><b><code>record</code></b> upisuje laboratorijska merenja u <code>benchmarks/data/attempts.csv</code> (<code>source=lab</code>), iz kog uči i prediktor. Upisano je svih 5 merenja od 9. i 10. 12., 9.792 reda. Stari redovi su ostali bajt po bajt isti, a zamrznute serije sa jednog računara filtriraju nove redove. <b><code>fit --from-dataset</code></b> uči iz svih upisanih laboratorijskih merenja sa računara koji sada imaju isti broj radnika.</li>
+  </ul>
+  <h3>Sledeće merenje</h3>
+  <div class="cmd"><div class="os">Mac sa koordinatorom, prozor 3 (iz experiments/scheduling_v31_real)</div><pre>caffeinate -dims python3 lab_study.py fit --study lab-results/glavno-perhost --from-dataset --per-host --out lab-results/modeli-v2.json
+caffeinate -dims python3 lab_study.py run --url <span class="u"></span> --policies 01-22-33-35 --sizes 144 --rounds 3 --models lab-results/modeli-v2.json --name glavno-v2</pre></div>
+  <div class="cmd"><div class="os">Posle merenja</div><pre>python3 lab_study.py record --study lab-results/glavno-v2
+python3 lab_study.py fit --study lab-results/glavno-v2 --from-dataset --per-host --out lab-results/modeli-lab.json</pre></div>
+  <p class="note"><code>caffeinate -dims</code> sprečava da Mac zaspi (punjač uključen, poklopac otvoren); na Windowsu podesite Sleep: Never. <code>record</code> učitava ceo <code>attempts.csv</code> (oko 35 s i 1 GB RAM-a), pa ga ne pokrećite dok merenje traje. Kod politike 35 gledajte liniju <code>tasks per computer {…}</code>.</p>
+</div></section>
+
+<section class="band" id="priprema"><div class="wrap">
+  <h2>Pre početka, na svakom računaru</h2>
+  <div class="grid2">
+    <div class="box"><h3 style="margin-top:0">Svi računari</h3><ul>
+      <li>Ista mreža (fakultetska), računari se vide preko IP adrese.</li>
+      <li>.NET 10 SDK: <code>dotnet --version</code> treba da počinje sa 10.</li>
+      <li>Repo na grani <code>scheduling_4.1</code> (komanda ispod).</li>
+    </ul></div>
+    <div class="box"><h3 style="margin-top:0">Računari sa radnicima</h3><ul>
+      <li>Python sa <code>numpy</code>, <code>scikit-learn</code>, <code>gymnasium</code>. Skripta to proverava pre starta.</li>
+      <li>Isti tip računara gde god može; različit hardver ide pod različit HostId i dobija svoj model.</li>
+    </ul></div>
+    <div class="box"><h3 style="margin-top:0">Računar sa koordinatorom</h3><ul>
+      <li>Python 3, dovoljna je standardna biblioteka. <code>scipy</code> dodaje kolonu sa donjom granicom.</li>
+      <li>Najbolje bez radnika na njemu: koordinator računa odluke politike 33.</li>
+      <li>Port 5031 otvoren u firewallu; Windows skripta pokušava sama.</li>
+    </ul></div>
+  </div>
+  <div class="cmd"><div class="os">Svi računari: preuzimanje grane</div><pre>git fetch
+git switch scheduling_4.1
+git pull</pre></div>
+  <div class="cmd"><div class="os">Radnici, ako fale paketi (Windows / Mac)</div><pre>py -m pip install numpy scikit-learn gymnasium
+python3 -m pip install numpy scikit-learn gymnasium</pre></div>
+</div></section>
+
+<section class="band" id="koraci" style="background:var(--card)"><div class="wrap">
+  <h2>Pokretanje, korak po korak</h2>
+
+  <div class="step"><div class="num">1</div><div>
+    <h3 style="margin-top:0">Koordinator (jedan računar)</h3>
+    <p>Sluša na svim mrežnim karticama, port 5031, sa svežom bazom u <code>lab-data/</code>. Ispiše adrese računara: jednu od njih upišite gore. Prozor ostaje otvoren.</p>
+    <div class="cmd"><div class="os">Windows (PowerShell, iz korena repoa)</div><pre>powershell -ExecutionPolicy Bypass -File scripts\lab\start-coordinator.ps1</pre></div>
+    <div class="cmd"><div class="os">Mac</div><pre>bash scripts/lab/start-coordinator.sh</pre></div>
+  </div></div>
+
+  <div class="step"><div class="num">2</div><div>
+    <h3 style="margin-top:0">Radnici (svaki drugi računar)</h3>
+    <p>Pokreće onoliko radnika koliko računar ima fizičkih jezgara. HostId je ime računara, a svaki zadatak dobija jednu BLAS nit. Prozor ostaje otvoren; Ctrl+C gasi radnike.</p>
+    <div class="cmd"><div class="os">Windows</div><pre>powershell -ExecutionPolicy Bypass -File scripts\lab\start-workers.ps1 -Coordinator <span class="u"></span></pre></div>
+    <div class="cmd"><div class="os">Mac</div><pre>bash scripts/lab/start-workers.sh <span class="u"></span></pre></div>
+    <p class="note">Svi radnici moraju biti pokrenuti pre prve serije. Radnik koji se javi kasnije ostaje neaktivan do kraja te serije, a studija se zaustavlja ako se broj radnika promeni (zaštita od pogrešnih poređenja).</p>
+  </div></div>
+
+  <div class="step"><div class="num">3</div><div>
+    <h3 style="margin-top:0">Provera: vide li se svi računari</h3>
+    <p>Na računaru sa koordinatorom, u novom prozoru:</p>
+    <div class="cmd"><pre>cd experiments/scheduling_v31_real
+py lab_study.py hosts --url <span class="u"></span></pre></div>
+    <p>Svaki računar treba da bude u listi sa svojim brojem radnika i matričnih slotova (6 radnika → 4 slota). Na Macu umesto <code>py</code> pišite <code>python3</code>.</p>
+  </div></div>
+
+  <div class="step"><div class="num">4</div><div>
+    <h3 style="margin-top:0">Smoke test, oko minut</h3>
+    <p>Po 12 kratkih zadataka za svaku politiku. Proverava da svih pet rade preko mreže i da Python ponovo izračuna svaku odluku politike 33 isto kao koordinator.</p>
+    <div class="cmd"><pre>py lab_study.py smoke --url <span class="u"></span> --policies 01-22-33-34-35 --check-all</pre></div>
+    <p>Kod politike 33 treba da piše <code>12 decisions replayed OK</code>, kod 34 <code>plan: … orders in 10.0 s</code>, a kod 35 <code>plan: … plans in 10.0 s, … tasks per computer {…}</code>. Vremena ovde ne znače ništa.</p>
+  </div></div>
+
+  <div class="step"><div class="num">5</div><div>
+    <h3 style="margin-top:0">Kalibracija: FIFO i 22, pa model usporenja</h3>
+    <p>Politikama 33 i 34 treba kriva usporenja za računare iz laboratorije. Dve runde FIFO i 22 daju i nju i prvo poređenje 22 sa FIFO-om. <code>fit</code> uz krivu ponovo trenira i K: faktor po konfiguraciji zadatka (ispiše ih kao <code>retrained K</code>), pa 33 i 34 koriste ispravljen K. Veličinu stavite na 48 × broj računara (polje gore računa).</p>
+    <div class="cmd"><pre>py lab_study.py run --url <span class="u"></span> --policies 01-22 --sizes <span class="n48"></span> --rounds 2 --name kalibracija
+py lab_study.py fit --study lab-results/kalibracija --per-host</pre></div>
+    <p><code>--per-host</code> daje svakom računaru njegovu krivu. Bez te opcije računari sa istim brojem radnika dele jednu krivu, a to ne valja ako nisu jednako brzi (kao UHQMUNR). <code>fit</code> prima i više foldera (<code>--study A B</code>) i <code>--out FAJL</code>, a sa <code>--from-dataset</code> uči iz svih merenja upisanih u <code>attempts.csv</code>.</p>
+    <p class="note">Ako nema vremena za kalibraciju: 33 sama uzima krivu izmerenu na Windows računaru DESKTOP-4DR19JU (6 radnika), a za drugi broj radnika je preračuna. To je u redu samo ako su računari u laboratoriji sličnog tipa.</p>
+  </div></div>
+
+  <div class="step"><div class="num">6</div><div>
+    <h3 style="margin-top:0">Glavno merenje: FIFO, 22, 33, 34 i 35 u parovima</h3>
+    <p>Prvo ide jedna runda za zagrevanje, koja se ne broji. Posle nje svaka runda pušta isti skup zadataka kroz svih pet politika, u rotiranom poretku. Pre svake serije politika 34 i 35 skripta 10 s pravi plan (<code>--plan-seconds</code>). Između izvršavanja je pauza od 20 s.</p>
+    <div class="cmd"><pre>py lab_study.py run --url <span class="u"></span> --policies 01-22-33-34-35 --sizes <span class="n48"></span> --rounds 6 --models lab-results/kalibracija/fitted-models.json --name glavno</pre></div>
+    <p>Od 10. 12. preporuka je <code>--policies 01-22-33-35</code>: 34 se u merenjima nije pokazala (vidi Merenja 9–10. 12.).</p>
+    <p>Ako je malo vremena: <code>--rounds 3</code> daje (1+3)×5 = 20 izvršavanja umesto 35. Ispod 3 runde interval poverenja je preširok.</p>
+    <p>Ako se nešto prekine, ista komanda sa istim <code>--name</code> nastavlja od mesta gde je stala.</p>
+  </div></div>
+
+  <div class="step" id="skupovi"><div class="num">7</div><div>
+    <h3 style="margin-top:0">Skupovi B i C: manje velikih matrica</h3>
+    <p>Isti ukupan rad kao skup A, ali drugačiji sastav. Prema simulaciji tu 33 najviše dobija u odnosu na FIFO. <b>B</b>: bez dve najveće matrične konfiguracije (149k i 183k K), dopunjeno matricama i RF. <b>C</b>: upola manje matrica, dopunjeno RF i Q-learning zadacima. Veličina je i dalje broj zadataka skupa A, pa B i C imaju 30–50% više kraćih zadataka.</p>
+    <div class="cmd"><pre>py lab_study.py run --url <span class="u"></span> --policies 01-22-33-34-35 --sizes <span class="n48"></span> --rounds 6 --mix B --models lab-results/kalibracija/fitted-models.json --name glavno-B
+py lab_study.py run --url <span class="u"></span> --policies 01-22-33-34-35 --sizes <span class="n48"></span> --rounds 6 --mix C --models lab-results/kalibracija/fitted-models.json --name glavno-C</pre></div>
+    <p>Kalibracija sa skupom A važi i za B i C: koriste iste tipove zadataka. Redosled po važnosti: A (glavno), pa B, pa C.</p>
+    <p class="note">Model ne zna da se RF i Q-learning međusobno usporavaju, pa su prognoze za B i C verovatno optimistične. Upravo to merenje i treba da pokaže.</p>
+  </div></div>
+</div></section>
+
+<section class="band" id="plan"><div class="wrap">
+  <h2>Plan dana za <span id="hostsLbl">4</span> računara po 6 radnika</h2>
+  <p>
+    <label for="hostsIn">Broj računara sa radnicima: </label>
+    <input id="hostsIn" type="number" min="1" max="20" value="4" style="font:16px Geist;width:80px;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)">
+  </p>
+  <table class="stack"><thead><tr><th>Korak</th><th>Komanda</th><th class="n">Trajanje (procena)</th><th class="n">Ukupno</th></tr></thead><tbody id="plan-rows"></tbody></table>
+  <p class="note">Trajanje izvršavanja je prosek simuliranih vremena politika u tom koraku (Windows kriva, 6 radnika po računaru) plus 20 s pauze, puta broj izvršavanja: kalibracija (1+2)×2 = 6, glavno (1+6)×5 = 35 po skupu, plus 10 s plana za svako od 14 izvršavanja politika 34 i 35. Politika 35 nije u simuliranoj tabeli, pa se računa kao 34; to je gornja procena. Kako je izračunato i koliko je pouzdano: <a href="granice-i-prognoze.html">Granice i prognoze rasporeda</a>.</p>
+</div></section>
+
+<section class="band" id="politike" style="background:var(--card)"><div class="wrap">
+  <h2>Šta svaka politika radi na više računara</h2>
+  <table class="stack"><thead><tr><th>Politika</th><th>Kad se radnik oslobodi na računaru h</th></tr></thead><tbody>
+    <tr><td><b>FIFO (01)</b></td><td>Prvi zadatak po redosledu dolaska.</td></tr>
+    <tr><td><b>22</b></td><td>Ako računar h ima manje aktivnih matrica od svojih slotova (6 radnika → 4), pokreće sledeću matricu iz uravnoteženog redosleda „najduže prvo". Grupe tog redosleda su veličine zbira slotova svih računara. Inače pokreće najduži zadatak koji nije matrica. Matrice se broje po računaru, ne globalno. Bez CPU kapije.</td></tr>
+    <tr><td><b>33</b></td><td>Kandidati su izbor politike 22 i prvi zadatak iz svake porodice. Za svakog simulira ostatak serije na svim računarima, sa krivom usporenja svakog računara, i pokreće onog sa najranijim predviđenim krajem.</td></tr>
+    <tr><td><b>34</b></td><td>Pre puštanja serije <code>lab_study.py</code> 10 s traži redosled cele serije u simulatoru (počinje od „najduži prvo“ i redosleda dolaska, pa menja i premešta zadatke). Serija ide koordinatoru kao FIFO, sa zadacima poređanim po planu. Koordinator obilazi radnike po WorkerId, redosledom bajt po bajt (isto kao Pythonov <code>sorted()</code>), kao i simulator. Plan određuje samo redosled: koji računar dobije koji zadatak zavisi od trenutka kad se radnik oslobodi, pa na računarima različite brzine mala greška u K može da pošalje veliki zadatak na sporiji računar.</td></tr>
+    <tr><td><b>35</b></td><td>Pre puštanja serije <code>lab_study.py</code> 10 s pravi plan sa računarom za svaki zadatak. Kreće od dodele po efikasnosti: najduži zadatak ide na računar na kom bi se, po njegovoj krivoj usporenja, serija najranije završila. Zatim premešta zadatke između računara i menja redosled. Koordinator daje zadatak samo radnicima planiranog računara, a računar koji završi svoj deo ostaje bez posla. Posle serije <code>lab_study.py</code> proverava da je svaki zadatak radio gde je planiran.</td></tr>
+  </tbody></table>
+  <p style="margin-top:14px">Svaka serija ide preko <code>POST /api/scheduling/batches</code>. Koordinator zapamti računare i radnike u tom trenutku, napravi sve zadatke i tek onda ih pusti. Vreme serije (makespan) je poslednji kraj minus trenutak puštanja, po satu koordinatora.</p>
+</div></section>
+
+<section class="band" id="prognoza"><div class="wrap">
+  <h2>Prognoza: 34 je najbrža sa skupom A, a sa B i C su 33 i 34 blizu</h2>
+  <p>Simulacija modelom, ne merenje: Windows kriva, 6 radnika po računaru, veličina <span class="nlbl"></span> (najbliža simulirana). Crta je donja granica. Izaberite skup:</p>
+  <div class="seg" id="mixSel" style="display:flex;gap:6px;margin:8px 0 4px"></div>
+  <div class="legend"><span><i class="sw" style="background:#8a8f98"></i>FIFO</span><span><i class="sw" style="background:#1f6feb"></i>22</span><span><i class="sw" style="background:var(--acc)"></i>33</span><span><i class="sw" style="background:#00a888"></i>34</span><span><i class="sw" style="background:var(--ink);width:3px"></i>donja granica</span></div>
+  <div class="bars" id="bars"></div>
+  <p style="margin-top:16px">Skup A: 33 je na 2–8 računara obično 2–12% brža od FIFO-a (izuzetak 8 računara sa 96 zadataka, gde je 5% sporija), a 22 je otprilike jednaka FIFO-u. Skup B: 33 je brža od FIFO-a za 6–18% i sa 192 zadatka ostaje samo 2–13% iznad granice. Skup C: 33 je brža od FIFO-a za 4–24%, ali na 4–8 računara pola najvećih matrica ostaje, pa vreme ne pada ispod oko 178 s (najveća matrica uz druge zadatke na računaru).</p>
+  <p>Politika 34 (plan unapred) je u simulaciji najbrža sa skupom A na 2–4 računara: na 4 računara i 192 zadatka 262,5 s, naspram 325,2 s za 33 i 347,5 s za FIFO. Sa skupovima B i C je otprilike jednaka 33. Plan je osetljiviji na grešku u K: uz slučajnih ±10% po zadatku 34 na 4 računara ide na 287 s, a na 6–8 računara sa skupom A tada može biti sporija od 33. Zato je važno pre glavnog merenja uraditi <code>fit</code>. Detalji, formule i tačnost K: <a href="granice-i-prognoze.html">Granice i prognoze rasporeda</a>.</p>
+  <p class="note">Politika 35 nije u ovim simulacijama. Proverena je na zadacima iz merenja od 9. 12. (4 računara: 3 Windows sa po 6 radnika i MacBook Air sa 9, 144 zadatka, donja granica 128 s). Plan 35 predviđa 132–139 s, a plan 34 166–189 s. Sa greškom u K od ±15% politika 35 ostaje na 144–151 s, a 34 pada na 288–321 s; sa ±30% je 157–163 s naspram 292–326 s. Izmereno u toj seriji, u proseku: FIFO 213 s, 22 218 s, 33 216 s i 34 216 s.</p>
+  <details><summary>Sve simulirane vrednosti (s)</summary><div class="scroll"><table><thead><tr><th>Skup</th><th class="n">Računara</th><th class="n">Veličina</th><th class="n">Zadataka</th><th class="n">FIFO</th><th class="n">22</th><th class="n">33</th><th class="n">34</th><th class="n">Granica</th></tr></thead><tbody id="grid"></tbody></table></div></details>
+</div></section>
+
+<section class="band" id="rezultati" style="background:var(--card)"><div class="wrap">
+  <h2>Gde su rezultati i šta pogledati</h2>
+  <p>Sve je u <code>experiments/scheduling_v31_real/lab-results/IME/</code>.</p>
+  <table class="stack"><thead><tr><th>Fajl</th><th>Sadržaj</th></tr></thead><tbody>
+    <tr><td><code>summary.csv</code></td><td>Po veličini: srednja vremena, ušteda svake politike prema FIFO-u, zatim 33 prema 22, 34 prema 33, 35 prema 34 i 35 prema 33, uz 95% interval i broj pobeda, i procenat iznad granice.</td></tr>
+    <tr><td><code>pairs.csv</code></td><td>Jedan red po rundi: vremena svih politika na istom skupu zadataka.</td></tr>
+    <tr><td><code>runs.csv</code></td><td>Jedan red po izvršavanju: mesto u rundi, vreme serije, poslednji start, prvi računar koji je ostao bez posla.</td></tr>
+    <tr><td><code>n192/r03-33.json</code></td><td>Sirovo izvršavanje: svaki zadatak sa računarom, radnikom, startom i krajem, plus svaka odluka politike 33 sa kandidatima. U <code>r03-34.json</code> i <code>r03-35.json</code> je i plan: redosled, a kod 35 i računar svakog zadatka.</td></tr>
+    <tr><td><code>study.json</code></td><td>Računari, broj radnika i modeli korišćeni u studiji.</td></tr>
+  </tbody></table>
+  <div class="cmd" style="margin-top:14px"><div class="os">Tabele ponovo, bilo kad</div><pre>py lab_study.py report --study lab-results/glavno</pre></div>
+  <p class="note">Rezultate posle laboratorije commit-ujte na granu <code>scheduling_4.1</code>, kao i dosadašnje. Posle merenja ih upišite i u zajedničke podatke za učenje: <code>lab_study.py record --study lab-results/IME</code> (ne dok merenje traje).</p>
+</div></section>
+
+<section class="band" id="problemi"><div class="wrap">
+  <h2>Ako nešto ne radi</h2>
+  <table class="stack"><thead><tr><th>Simptom</th><th>Šta uraditi</th></tr></thead><tbody>
+    <tr><td>Radnik: „Cannot reach http://…"</td><td>Proverite IP i da koordinator radi. Na Windowsu jednom pokrenite start-coordinator kao Administrator (otvara port 5031), ili dozvolite dotnet kad Windows pita. Brza provera iz pregledača radnika: <code class="u2"></code></td></tr>
+    <tr><td>„Missing packages"</td><td><code>py -m pip install numpy scikit-learn gymnasium</code> za isti Python. Drugi Python zadajte sa <code>-Python C:\putanja\python.exe</code>.</td></tr>
+    <tr><td>„Some workers have no HostId"</td><td>Neki radnik je pokrenut starom skriptom. Ugasite ga i pokrenite <code>scripts/lab/start-workers.*</code>.</td></tr>
+    <tr><td>„Computers/workers changed"</td><td>Neki radnik je pao ili je dodat. Vratite isti broj radnika, pa ponovite komandu. <code>--allow-host-change</code> samo ako svesno menjate postavku.</td></tr>
+    <tr><td>„experiments are still pending or running"</td><td>Prethodna serija nije završena. Sačekajte, ili otkažite: <code>py lab_study.py abort --url <span class="u"></span></code></td></tr>
+    <tr><td>Zadatak „Failed"</td><td>Poruka je u izlazu skripte. Logovi radnika su u <code>lab-data/worker-logs/</code> na tom računaru.</td></tr>
+    <tr><td>„results differ from the reference"</td><td>Samo upozorenje: druga verzija numpy/sklearn daje malo drugačiji broj. Vreme je i dalje validno.</td></tr>
+    <tr><td>Politika 33: „needs a slowdown model"</td><td>Pokrenite korak 5 (fit), ili zadajte <code>--models</code>. Model mora imati tačno (radnika + 1) vrednosti po porodici.</td></tr>
+    <tr><td>„Policy 35: … tasks ran on another computer than planned“</td><td>Koordinator radi sa starom verzijom. Ugasite ga i ponovo pokrenite start-coordinator: sam se izgradi sa granom <code>scheduling_4.1</code>.</td></tr>
+    <tr><td>„PinnedPlan: task … is planned for host …, which has no online workers“</td><td>Računar je nestao između plana i slanja serije. Vratite njegove radnike i ponovite istu komandu.</td></tr>
+  </tbody></table>
+  <details><summary>Šta je promenjeno u kodu (grana scheduling_4.1)</summary><ul>
+    <li><code>src/Coordinator/Scheduling/ClusterScheduler.cs</code>, <code>ClusterRollout.cs</code>: politike 01, 22 i 33 za više računara.</li>
+    <li><code>src/Coordinator/Controllers/SchedulingController.cs</code>: <code>/api/scheduling/hosts</code>, <code>/batches</code>, <code>/batches/current</code>, <code>/abort</code>.</li>
+    <li>Raspoređivač sada pita politiku po radniku (<code>IPendingExperimentPolicy</code>). Vreme do proglašenja radnika nedostupnim se zadaje sa <code>Coordinator:WorkerOnlineTimeout</code>, u laboratoriji 2 min.</li>
+    <li><code>scripts/lab/</code>: pokretanje koordinatora i radnika za Windows i Mac.</li>
+    <li><code>experiments/scheduling_v31_real/lab_study.py</code>, <code>cluster_model.py</code>: merenje, Python provera odluka, model i granica za više računara. <code>lab_models/</code>: krive sa Windows i Mac računara.</li>
+    <li>Bez aktivne serije koordinator radi kao ranije (prioritet, pa FIFO).</li>
+    <li>Kasnije: stroža granica sa celim zadacima (<code>whole_s</code> u <code>cluster_model.lower_bound</code>), opcija <code>--mix A|B|C</code>, politika 34 (<code>cluster_model.plan_order</code>, <code>--plan-seconds</code>) i ponovno treniranje K u <code>fit</code> (<code>k_factors</code>, isključuje se sa <code>--no-k-factors</code>).</li>
+    <li>10. 12.: koordinator obilazi radnike po WorkerId redosledom bajt po bajt (<code>StringComparer.Ordinal</code> u <code>WorkerRegistry.cs</code>). Ranije je redosled zavisio od jezika, pa je „Danilos-…“ dolazio pre „DESKTOP-…“, a planer 34 je pretpostavljao obrnuto i slao plan na pogrešne računare.</li>
+    <li>10. 12.: politika 35, <code>PinnedPlan</code> u <code>ClusterScheduler.cs</code> sa poljem <code>host</code> po zadatku; plan prave <code>cluster_model.plan_pinned</code>, <code>efficiency_assignment</code> i <code>simulate_pinned</code>.</li>
+    <li>10. 12.: ispravka K faktora u <code>cluster_model.fit</code> (ostatak se računa i prema trenutnom faktoru, pa se faktor više ne kvadrira).</li>
+    <li>10. 12.: <code>lab_study.py fit</code> prima više foldera, <code>--out</code> i <code>--from-dataset</code>; nova komanda <code>lab_study.py record</code> upisuje merenja u <code>benchmarks/data/attempts.csv</code>; nova grupa politika <code>01-22-33-35</code>.</li>
+  </ul></details>
+</div></section>
+
+<section class="band" id="gde" style="background:var(--card)"><div class="wrap">
+  <h2>Šta se pokreće na kom računaru</h2>
+  <p>Redosled: koordinator, pa radnici na svim računarima, pa <code>hosts</code>, <code>smoke</code>, kalibracija, <code>fit</code> i glavno merenje. Radnike ne gasite i ne dodajte dok studija traje.</p>
+  <div class="grid2">
+    <div class="box"><h3 style="margin-top:0">Računar sa koordinatorom</h3><ul>
+      <li><b>Prozor 1:</b> koordinator, otvoren do kraja. Ovde je baza u <code>lab-data/</code>; koordinator računa i odluke politike 33.</li>
+      <li><b>Prozor 2, samo ako i ovaj računar ima radnike:</b> manje radnika nego jezgara, da koordinatoru ostane mesta.</li>
+      <li><b>Prozor 3:</b> sve komande <code>lab_study.py</code>: <code>hosts</code>, <code>smoke</code>, <code>run</code>, <code>fit</code>, <code>report</code>, <code>abort</code>. Ovde se 10 s pre serije prave planovi 34 i 35 i ovde nastaju rezultati u <code>lab-results/</code>.</li>
+    </ul>
+    <div class="cmd"><div class="os">Mac: prozor 1, 2 i 3 (iz korena repoa)</div><pre>bash scripts/lab/start-coordinator.sh
+bash scripts/lab/start-workers.sh <span class="u"></span> 4
+cd experiments/scheduling_v31_real &amp;&amp; python3 lab_study.py hosts --url <span class="u"></span></pre></div>
+    <div class="cmd"><div class="os">Windows: prozor 1 i 3</div><pre>powershell -ExecutionPolicy Bypass -File scripts\lab\start-coordinator.ps1
+cd experiments\scheduling_v31_real; py lab_study.py hosts --url <span class="u"></span></pre></div>
+    <p class="note">MacBook kao koordinator sa radnicima: pokrenite 4 radnika, koliko ima brzih jezgara. macOS ne dozvoljava da se radnik veže za jezgro, ali sa 4 radnika CPU zadaci uglavnom rade na brzim jezgrima. Matrice na Macu (numpy preko Accelerate) dele jednu matričnu jedinicu čipa, pa ih više radnika ne ubrzava. Posle svake promene broja radnika ponovite kalibraciju i <code>fit</code>.</p></div>
+    <div class="box"><h3 style="margin-top:0">Računari sa radnicima</h3><ul>
+      <li><b>Jednom:</b> grana <code>scheduling_4.1</code> i Python paketi (odeljak Priprema).</li>
+      <li><b>Provera mreže</b> pre starta: <code class="u2"></code> treba da vrati listu, a ne timeout.</li>
+      <li><b>Jedan prozor:</b> skripta za radnike, otvoren do kraja; Ctrl+C gasi radnike. Pokreće po jednog radnika na svako fizičko jezgro.</li>
+      <li><b>Ništa drugo:</b> ovde se ne pokreće ni koordinator ni <code>lab_study.py</code>. Logovi su u <code>lab-data/worker-logs/</code>.</li>
+    </ul>
+    <div class="cmd"><div class="os">Windows</div><pre>powershell -ExecutionPolicy Bypass -File scripts\lab\start-workers.ps1 -Coordinator <span class="u"></span></pre></div>
+    <div class="cmd"><div class="os">Mac</div><pre>bash scripts/lab/start-workers.sh <span class="u"></span></pre></div>
+    <p class="note">Ako dva računara imaju isto ime (klonirani laboratorijski računari), radnici se prepisuju. Drugom dajte svoje ime: <code>-HostId LAB-PC4</code> na Windowsu, <code>IE27_HOST_ID=LAB-PC4</code> ispred komande na Macu.</p></div>
+  </div>
+</div></section>
+
+<script>
+{
+const D=[["A",1,96,96,489.2,470.8,460.1,454.7,454.7,455.9,457.8],["A",1,192,192,1065.6,1049.3,1045.8,1025.5,1025.5,1028.3,1029.0],["A",1,384,384,2080.2,2067.0,2057.7,2028.8,2028.8,2036.7,2045.8],["A",2,96,96,279.0,245.6,237.1,227.4,227.4,229.3,243.2],["A",2,192,192,571.8,575.6,560.8,512.8,512.8,518.3,520.0],["A",2,384,384,1077.9,1081.5,1062.8,1014.4,1014.4,1033.5,1053.5],["A",3,96,96,225.6,211.7,205.3,151.6,166.5,182.5,216.6],["A",3,192,192,422.0,398.0,383.6,341.8,341.8,348.4,349.8],["A",3,384,384,745.4,739.4,714.5,676.3,676.3,689.7,693.9],["A",4,96,96,198.2,188.6,177.3,113.7,155.4,171.6,199.5],["A",4,192,192,347.5,348.0,325.2,256.4,256.4,262.5,287.4],["A",4,384,384,585.9,588.4,580.5,507.2,507.2,518.7,520.9],["A",6,96,96,182.1,178.5,178.5,75.8,150.6,157.3,180.5],["A",6,192,192,253.3,253.7,237.7,170.9,173.6,222.4,253.9],["A",6,384,384,427.7,434.1,408.8,338.1,338.2,346.6,349.1],["A",8,96,96,169.3,178.5,178.5,56.8,150.6,152.1,169.4],["A",8,192,192,226.8,231.4,200.0,128.2,150.6,194.0,219.4],["A",8,384,384,353.5,355.8,327.1,253.6,253.6,281.1,301.2],["B",1,96,120,450.6,443.8,424.6,416.2,416.2,416.9,418.6],["B",2,96,120,241.0,221.8,211.9,208.1,208.1,211.1,212.4],["B",2,192,253,505.2,493.3,472.5,461.8,461.8,473.4,479.2],["B",3,96,120,173.3,157.9,148.1,138.7,138.7,141.5,145.6],["B",3,192,253,344.4,328.3,315.8,307.9,307.9,317.8,322.2],["B",4,96,120,136.7,121.4,116.2,104.0,104.1,108.5,114.6],["B",4,192,253,266.2,246.1,237.8,230.9,230.9,238.3,241.8],["B",6,96,120,102.5,84.2,84.2,69.4,69.4,73.7,82.8],["B",6,192,253,190.6,165.7,161.6,153.9,153.9,159.1,165.0],["B",8,96,120,82.6,84.2,84.2,52.0,52.0,67.0,80.3],["B",8,192,253,153.7,134.0,130.0,115.5,115.5,122.2,129.0],["C",2,96,132,247.8,195.5,192.2,186.6,186.6,187.6,189.6],["C",2,192,284,453.6,453.4,435.0,416.1,416.1,432.5,449.9],["C",3,96,132,197.4,167.1,167.1,124.4,150.6,151.0,153.1],["C",3,192,284,323.7,297.5,291.3,277.4,277.4,282.7,293.6],["C",4,96,132,186.5,167.1,167.1,93.3,150.6,150.6,149.4],["C",4,192,284,272.4,220.7,216.6,208.0,208.0,214.5,221.2],["C",6,96,132,166.6,178.5,178.5,62.2,150.6,150.6,142.6],["C",6,192,284,234.3,178.5,178.5,138.7,150.6,171.1,198.9],["C",8,96,132,164.0,178.5,178.5,46.6,150.6,150.6,141.9],["C",8,192,284,199.3,178.5,178.5,104.0,150.6,166.7,189.5]]; // [mix,H,N,tasks,FIFO,22,33,lp,bound,34,34 noise 10%]
+const LONG={A:150.6,B:50.5,C:150.6},bnd=r=>Math.max(r[7],r[8],LONG[r[0]]);
+const $=s=>document.querySelector(s),fmt=v=>v.toLocaleString('sr-RS',{maximumFractionDigits:1});
+$('#grid').innerHTML=D.map(r=>`<tr><td>${r[0]}</td>${[r[1],r[2],r[3],r[4],r[5],r[6],r[9],bnd(r)].map(v=>`<td class="n">${fmt(v)}</td>`).join('')}</tr>`).join('');
+const col={FIFO:'#8a8f98','22':'#1f6feb','33':'var(--acc)','34':'#00a888'};
+let mix='A';try{mix=localStorage.getItem('lab-mix')||'A'}catch(e){}
+const mixSel=$('#mixSel');mixSel.innerHTML=['A','B','C'].map(m=>`<button type="button" class="copy" style="position:static;min-height:44px;min-width:56px" data-m="${m}">Skup ${m}</button>`).join('');
+mixSel.addEventListener('click',e=>{const b=e.target.closest('button');if(b){mix=b.dataset.m;try{localStorage.setItem('lab-mix',mix)}catch(e){}update()}});
+function nearestN(h){const want=48*h,ns=[...new Set(D.filter(r=>r[0]===mix&&r[1]>1).map(r=>r[2]))];return ns.reduce((a,b)=>Math.abs(b-want)<Math.abs(a-want)?b:a)}
+function drawBars(h){const n=nearestN(h),sel=D.filter(r=>r[0]===mix&&r[2]===n&&r[1]>1),max=Math.max(...sel.map(r=>Math.max(r[4],r[5],r[6],r[9])));
+  document.querySelectorAll('.nlbl').forEach(e=>e.textContent=n);
+  mixSel.querySelectorAll('button').forEach(b=>{const on=b.dataset.m===mix;b.setAttribute('aria-pressed',on);b.style.borderColor=on?'var(--acc)':'';b.style.color=on?'var(--acc)':''});
+  $('#bars').innerHTML=sel.map(r=>`<div class="grp"><b>${r[1]} računara, ${r[3]} zadataka</b>${[['FIFO',r[4]],['22',r[5]],['33',r[6]],['34',r[9]]].map(([k,v])=>`<div class="row"><span>${k}</span><div class="track"><div class="fill" style="width:${v/max*100}%;background:${col[k]}"></div><div class="tick" style="left:${bnd(r)/max*100}%"></div></div><span style="text-align:right">${fmt(v)} s</span></div>`).join('')}</div>`).join('')}
+function runTime(h,n,m,pols){ // seconds per run: simulated mean of the policies, interpolated in size, scaled from the nearest simulated host count
+  const hs=[...new Set(D.filter(r=>r[0]===m).map(r=>r[1]))],h0=hs.reduce((a,b)=>Math.abs(b-h)<Math.abs(a-h)?b:a);
+  const rows=D.filter(r=>r[0]===m&&r[1]===h0).sort((a,b)=>a[2]-b[2]),val=r=>pols.reduce((s,i)=>s+r[i],0)/pols.length;
+  const n0=n*h0/h;let i=0;while(i<rows.length-2&&rows[i+1][2]<n0)i++;
+  const a=rows[i],b=rows[Math.min(i+1,rows.length-1)],t=b===a?val(a)*n0/a[2]:val(a)+(val(b)-val(a))*(n0-a[2])/(b[2]-a[2]);
+  return Math.max(t,val(rows[0])*Math.min(1,n0/rows[0][2]))}
+let ip='192.168.1.10',hosts=4;
+try{ip=localStorage.getItem('lab-ip')||ip;hosts=+localStorage.getItem('lab-hosts')||hosts}catch(e){}
+const ipIn=$('#ipIn'),hostsIn=$('#hostsIn');ipIn.value=ip;hostsIn.value=hosts;
+const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function url(){let v=ipIn.value.trim()||'IP';if(!/^https?:\/\//.test(v))v='http://'+v;if(!/:\d+$/.test(v.replace(/\/$/,'')))v=v.replace(/\/$/,'')+':5031';return v}
+const mins=s=>s<5400?`${Math.round(s/60)} min`:`${(s/3600).toFixed(1).replace('.',',')} h`;
+function update(){
+  const u=url(),h=Math.max(1,Math.min(20,+hostsIn.value||1));
+  try{localStorage.setItem('lab-ip',ipIn.value);localStorage.setItem('lab-hosts',h)}catch(e){}
+  document.querySelectorAll('.u').forEach(e=>e.textContent=u);
+  document.querySelectorAll('.u2').forEach(e=>e.textContent=u+'/api/scheduling/hosts');
+  document.querySelectorAll('.n48').forEach(e=>e.textContent=48*h);
+  document.querySelectorAll('.n96').forEach(e=>e.textContent=96*h);
+  $('#hostsLbl').textContent=h;
+  const n=48*h,P4=[4,5,6,9,9],cal=runTime(h,n,'A',[4,5])+20,mainA=runTime(h,n,'A',P4)+20,mainB=runTime(h,n,'B',P4)+20,mainC=runTime(h,n,'C',P4)+20;
+  let acc=0;const rows=[['Priprema, git, provera paketa na svim računarima','—',30*60],['Koraci 1–4: koordinator, radnici, hosts, smoke','smoke',10*60],
+    ['Kalibracija: 6 izvršavanja',`run --policies 01-22 --sizes ${n} --rounds 2`,6*cal],['fit','fit --study lab-results/kalibracija',60],
+    ['Glavno, skup A: 35 izvršavanja',`run --policies 01-22-33-34-35 --sizes ${n} --rounds 6`,35*mainA+140],
+    ['Skup B: 35 izvršavanja',`run … --sizes ${n} --rounds 6 --mix B`,35*mainB+140],['Skup C: 35 izvršavanja',`run … --sizes ${n} --rounds 6 --mix C`,35*mainC+140]].map(r=>[...r,acc+=r[2]]);
+  drawBars(h);
+  $('#plan-rows').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td><code>${esc(r[1])}</code></td><td class="n">${mins(r[2])}</td><td class="n">${mins(r[3])}</td></tr>`).join('');
+  drawNet();
+}
+ipIn.addEventListener('input',update);hostsIn.addEventListener('input',update);
+
+document.querySelectorAll('.cmd').forEach(c=>{const b=document.createElement('button');b.className='copy';b.textContent='Kopiraj';b.type='button';
+  b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(c.querySelector('pre').innerText);b.textContent='Kopirano';b.classList.add('ok')}catch(e){b.textContent='Označite tekst'}setTimeout(()=>{b.textContent='Kopiraj';b.classList.remove('ok')},1600)});c.appendChild(b)});
+
+const svg=$('#net');
+function drawNet(){
+  const W=svg.clientWidth,H=svg.clientHeight;if(!W||!H)return;
+  const h=Math.max(1,Math.min(8,+hostsIn.value||1)),cx=W/2,cy=H*0.5,r=Math.min(W*0.38,H*0.36),small=W<520;
+  const cs=getComputedStyle(document.documentElement),ink=cs.getPropertyValue('--ink'),line=cs.getPropertyValue('--line'),card=cs.getPropertyValue('--card'),mute=cs.getPropertyValue('--mute');
+  let s='';const pts=[];
+  for(let i=0;i<h;i++){const a=-Math.PI/2+(i+0.5)*2*Math.PI/h+(h===1?Math.PI/2:0);pts.push([cx+r*Math.cos(a)*1.15,cy+r*Math.sin(a)])}
+  for(const [x,y] of pts)s+=`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${line}" stroke-width="3"/><line class="flow" x1="${x}" y1="${y}" x2="${cx}" y2="${cy}" stroke="#ff4f00" stroke-width="2"/>`;
+  const bw=small?78:104,bh=small?46:58;
+  pts.forEach(([x,y],i)=>{s+=`<rect x="${x-bw/2}" y="${y-bh/2}" width="${bw}" height="${bh}" rx="8" fill="${card}" stroke="${line}"/>`;
+    for(let k=0;k<6;k++)s+=`<rect x="${x-bw/2+10+k*((bw-20)/6)}" y="${y+2}" width="${(bw-20)/6-3}" height="${small?8:10}" rx="2" fill="${k<4?'#1f6feb':'#8a8f98'}"/>`;
+    s+=`<text x="${x}" y="${y-8}" text-anchor="middle" font-size="${small?11:13}" fill="${ink}" font-family="Geist">Računar ${i+1}</text>`});
+  const cw=small?150:200,ch=small?64:78;
+  s+=`<rect x="${cx-cw/2}" y="${cy-ch/2}" width="${cw}" height="${ch}" rx="10" fill="${ink}"/><text x="${cx}" y="${cy-8}" text-anchor="middle" font-size="${small?13:15}" font-weight="600" fill="${card}" font-family="Geist">Koordinator</text><text x="${cx}" y="${cy+14}" text-anchor="middle" font-size="${small?11:13}" fill="#ff4f00" font-family="Geist Mono">${esc(url().replace(/^https?:\/\//,''))}</text>`;
+  s+=`<text x="${W-8}" y="${H-8}" text-anchor="end" font-size="12" fill="${mute}" font-family="Geist">plavo: matrični slotovi (4 od 6)</text>`;
+  svg.innerHTML=s}
+const ro=new ResizeObserver(drawNet);ro.observe(svg);
+update();
+}
+</script>
+</body>
+</html>
