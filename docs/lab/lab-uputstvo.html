@@ -66,7 +66,7 @@ pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:
 <section class="band"><div class="wrap top">
   <div>
     <h1>Laboratorija: FIFO, 22, 33, 34 i 35 na više računara</h1>
-    <p class="lead">FIFO, 22 i 33 izvršava sam koordinator, svestan na kom računaru je koji radnik; planove politika 34 i 35 pravi <code>lab_study.py</code> pre serije, a 35 određuje i računar za svaki zadatak. Jedan računar pokreće koordinator i merenje, a ostali po jednog radnika na svako fizičko jezgro. Grana: <code>scheduling_4.1</code>.</p>
+    <p class="lead">FIFO, 22 i 33 izvršava sam koordinator, svestan na kom računaru je koji radnik; planove politika 34 i 35 pravi <code>lab_study.py</code> pre serije, a 35 određuje i računar za svaki zadatak. Jedan računar pokreće koordinator i merenje, a ostali po jednog radnika na svako fizičko jezgro. Grana: <code>main</code> (kompletna arhiva sa svim podacima: <code>scheduling_4.1</code>).</p>
     <div class="ip">
       <label for="ipIn">IP adresa koordinatora</label>
       <input id="ipIn" value="192.168.1.10" inputmode="decimal" autocomplete="off" spellcheck="false">
@@ -106,7 +106,7 @@ pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:
   <ul>
     <li><b>Šablonski K</b> (<code>predictions-b10-p1.json</code>, zamrznut) je medijana izmerenih trajanja iz 165 serija na <code>danilo-mac</code> sa 10 radnika: prvo medijana po seriji, pa po politici. Procena TaskAnalyzer + kNN prediktora ulazi kao jedna dodatna serija, pa ima težinu 1/166. Analizator praktično odlučuje samo za tip zadatka koji nikad nije puštan.</li>
     <li><b><code>fit</code></b> uči krivu usporenja po računaru i K faktor po tipu zadatka za laboratorijski hardver. To je dotreniravanje K za laboratoriju.</li>
-    <li><b><code>record</code></b> upisuje laboratorijska merenja u <code>benchmarks/data/attempts.csv</code> (<code>source=lab</code>), iz kog uči i prediktor. Upisano je svih 5 merenja od 9. i 10. 12., 9.792 reda. Stari redovi su ostali bajt po bajt isti, a zamrznute serije sa jednog računara filtriraju nove redove. <b><code>fit --from-dataset</code></b> uči iz svih upisanih laboratorijskih merenja sa računara koji sada imaju isti broj radnika.</li>
+    <li><b><code>record</code></b> upisuje laboratorijska merenja u <code>benchmarks/data/attempts.csv</code> (<code>source=lab</code>), iz kog uči i prediktor. Upisano je svih 5 merenja od 9. i 10. 12., 9.792 reda. Stari redovi su ostali bajt po bajt isti, a zamrznute serije sa jednog računara filtriraju nove redove. <b><code>fit --from-dataset</code></b> uči iz svih upisanih laboratorijskih merenja sa računara koji sada imaju isti broj radnika. <code>attempts.csv</code> (603 MB) je samo na grani <code>scheduling_4.1</code>; na <code>main</code>-u ga <code>record</code> pravi iznova, samo sa novim laboratorijskim merenjima.</li>
   </ul>
   <h3>Sledeće merenje</h3>
   <div class="cmd"><div class="os">Mac sa koordinatorom, prozor 3 (iz experiments/scheduling_v31_real)</div><pre>caffeinate -dims python3 lab_study.py fit --study lab-results/glavno-perhost --from-dataset --per-host --out lab-results/modeli-v2.json
@@ -122,7 +122,7 @@ python3 lab_study.py fit --study lab-results/glavno-v2 --from-dataset --per-host
     <div class="box"><h3 style="margin-top:0">Svi računari</h3><ul>
       <li>Ista mreža (fakultetska), računari se vide preko IP adrese.</li>
       <li>.NET 10 SDK: <code>dotnet --version</code> treba da počinje sa 10.</li>
-      <li>Repo na grani <code>scheduling_4.1</code> (komanda ispod).</li>
+      <li>Repo na grani <code>main</code> (komanda ispod).</li>
     </ul></div>
     <div class="box"><h3 style="margin-top:0">Računari sa radnicima</h3><ul>
       <li>Python sa <code>numpy</code>, <code>scikit-learn</code>, <code>gymnasium</code>. Skripta to proverava pre starta.</li>
@@ -135,7 +135,7 @@ python3 lab_study.py fit --study lab-results/glavno-v2 --from-dataset --per-host
     </ul></div>
   </div>
   <div class="cmd"><div class="os">Svi računari: preuzimanje grane</div><pre>git fetch
-git switch scheduling_4.1
+git switch main
 git pull</pre></div>
   <div class="cmd"><div class="os">Radnici, ako fale paketi (Windows / Mac)</div><pre>py -m pip install numpy scikit-learn gymnasium
 python3 -m pip install numpy scikit-learn gymnasium</pre></div>
@@ -247,7 +247,7 @@ py lab_study.py run --url <span class="u"></span> --policies 01-22-33-34-35 --si
     <tr><td><code>study.json</code></td><td>Računari, broj radnika i modeli korišćeni u studiji.</td></tr>
   </tbody></table>
   <div class="cmd" style="margin-top:14px"><div class="os">Tabele ponovo, bilo kad</div><pre>py lab_study.py report --study lab-results/glavno</pre></div>
-  <p class="note">Rezultate posle laboratorije commit-ujte na granu <code>scheduling_4.1</code>, kao i dosadašnje. Posle merenja ih upišite i u zajedničke podatke za učenje: <code>lab_study.py record --study lab-results/IME</code> (ne dok merenje traje).</p>
+  <p class="note">Rezultate posle laboratorije commit-ujte na novu granu napravljenu od <code>main</code>-a i spojite ih preko pull requesta (Squash and merge). Posle merenja ih upišite i u zajedničke podatke za učenje: <code>lab_study.py record --study lab-results/IME</code> (ne dok merenje traje).</p>
 </div></section>
 
 <section class="band" id="problemi"><div class="wrap">
@@ -261,10 +261,10 @@ py lab_study.py run --url <span class="u"></span> --policies 01-22-33-34-35 --si
     <tr><td>Zadatak „Failed"</td><td>Poruka je u izlazu skripte. Logovi radnika su u <code>lab-data/worker-logs/</code> na tom računaru.</td></tr>
     <tr><td>„results differ from the reference"</td><td>Samo upozorenje: druga verzija numpy/sklearn daje malo drugačiji broj. Vreme je i dalje validno.</td></tr>
     <tr><td>Politika 33: „needs a slowdown model"</td><td>Pokrenite korak 5 (fit), ili zadajte <code>--models</code>. Model mora imati tačno (radnika + 1) vrednosti po porodici.</td></tr>
-    <tr><td>„Policy 35: … tasks ran on another computer than planned“</td><td>Koordinator radi sa starom verzijom. Ugasite ga i ponovo pokrenite start-coordinator: sam se izgradi sa granom <code>scheduling_4.1</code>.</td></tr>
+    <tr><td>„Policy 35: … tasks ran on another computer than planned“</td><td>Koordinator radi sa starom verzijom. Ugasite ga i ponovo pokrenite start-coordinator: sam se izgradi sa granom <code>main</code>.</td></tr>
     <tr><td>„PinnedPlan: task … is planned for host …, which has no online workers“</td><td>Računar je nestao između plana i slanja serije. Vratite njegove radnike i ponovite istu komandu.</td></tr>
   </tbody></table>
-  <details><summary>Šta je promenjeno u kodu (grana scheduling_4.1)</summary><ul>
+  <details><summary>Šta je promenjeno u kodu (spojeno u <code>main</code>, PR #6)</summary><ul>
     <li><code>src/Coordinator/Scheduling/ClusterScheduler.cs</code>, <code>ClusterRollout.cs</code>: politike 01, 22 i 33 za više računara.</li>
     <li><code>src/Coordinator/Controllers/SchedulingController.cs</code>: <code>/api/scheduling/hosts</code>, <code>/batches</code>, <code>/batches/current</code>, <code>/abort</code>.</li>
     <li>Raspoređivač sada pita politiku po radniku (<code>IPendingExperimentPolicy</code>). Vreme do proglašenja radnika nedostupnim se zadaje sa <code>Coordinator:WorkerOnlineTimeout</code>, u laboratoriji 2 min.</li>
@@ -295,7 +295,7 @@ cd experiments/scheduling_v31_real &amp;&amp; python3 lab_study.py hosts --url <
 cd experiments\scheduling_v31_real; py lab_study.py hosts --url <span class="u"></span></pre></div>
     <p class="note">MacBook kao koordinator sa radnicima: pokrenite 4 radnika, koliko ima brzih jezgara. macOS ne dozvoljava da se radnik veže za jezgro, ali sa 4 radnika CPU zadaci uglavnom rade na brzim jezgrima. Matrice na Macu (numpy preko Accelerate) dele jednu matričnu jedinicu čipa, pa ih više radnika ne ubrzava. Posle svake promene broja radnika ponovite kalibraciju i <code>fit</code>.</p></div>
     <div class="box"><h3 style="margin-top:0">Računari sa radnicima</h3><ul>
-      <li><b>Jednom:</b> grana <code>scheduling_4.1</code> i Python paketi (odeljak Priprema).</li>
+      <li><b>Jednom:</b> grana <code>main</code> i Python paketi (odeljak Priprema).</li>
       <li><b>Provera mreže</b> pre starta: <code class="u2"></code> treba da vrati listu, a ne timeout.</li>
       <li><b>Jedan prozor:</b> skripta za radnike, otvoren do kraja; Ctrl+C gasi radnike. Pokreće po jednog radnika na svako fizičko jezgro.</li>
       <li><b>Ništa drugo:</b> ovde se ne pokreće ni koordinator ni <code>lab_study.py</code>. Logovi su u <code>lab-data/worker-logs/</code>.</li>
