@@ -1,0 +1,149 @@
+{
+ "created": "2026-12-10T15:25:10",
+ "url": "http://10.1.121.63:5031",
+ "policies": [
+  "FIFO",
+  "MatrixElasticCores"
+ ],
+ "sizes": [
+  144
+ ],
+ "rounds": 2,
+ "mix": "A",
+ "seed": 738612049,
+ "hosts": {
+  "DESKTOP-2IBG51N": 6,
+  "DESKTOP-4DR19JU": 6,
+  "DESKTOP-UHQMUNR": 6,
+  "Danilos-MacBook-Air": 4
+ },
+ "models": {
+  "DESKTOP-2IBG51N": {
+   "workers": 6,
+   "model": {
+    "numeric-matmul": [
+     0.823748,
+     0.823748,
+     0.905046,
+     1.006211,
+     1.193376,
+     1.360271,
+     1.577621
+    ],
+    "q-learning-discrete": [
+     2.380477,
+     2.380477,
+     2.485728,
+     2.855505,
+     3.364601,
+     4.193509,
+     5.022417
+    ],
+    "random-forest": [
+     1.065358,
+     1.117782,
+     1.365678,
+     1.654747,
+     2.194648,
+     2.941723,
+     3.688799
+    ]
+   },
+   "source": "prior-b6-windows-DESKTOP-4DR19JU.json"
+  },
+  "DESKTOP-4DR19JU": {
+   "workers": 6,
+   "model": {
+    "numeric-matmul": [
+     0.823748,
+     0.823748,
+     0.905046,
+     1.006211,
+     1.193376,
+     1.360271,
+     1.577621
+    ],
+    "q-learning-discrete": [
+     2.380477,
+     2.380477,
+     2.485728,
+     2.855505,
+     3.364601,
+     4.193509,
+     5.022417
+    ],
+    "random-forest": [
+     1.065358,
+     1.117782,
+     1.365678,
+     1.654747,
+     2.194648,
+     2.941723,
+     3.688799
+    ]
+   },
+   "source": "prior-b6-windows-DESKTOP-4DR19JU.json"
+  },
+  "DESKTOP-UHQMUNR": {
+   "workers": 6,
+   "model": {
+    "numeric-matmul": [
+     0.823748,
+     0.823748,
+     0.905046,
+     1.006211,
+     1.193376,
+     1.360271,
+     1.577621
+    ],
+    "q-learning-discrete": [
+     2.380477,
+     2.380477,
+     2.485728,
+     2.855505,
+     3.364601,
+     4.193509,
+     5.022417
+    ],
+    "random-forest": [
+     1.065358,
+     1.117782,
+     1.365678,
+     1.654747,
+     2.194648,
+     2.941723,
+     3.688799
+    ]
+   },
+   "source": "prior-b6-windows-DESKTOP-4DR19JU.json"
+  },
+  "Danilos-MacBook-Air": {
+   "workers": 4,
+   "model": {
+    "numeric-matmul": [
+     0.823748,
+     0.864397,
+     1.006211,
+     1.276823,
+     1.577621
+    ],
+    "q-learning-discrete": [
+     2.380477,
+     2.433102,
+     2.855505,
+     3.779055,
+     5.022417
+    ],
+    "random-forest": [
+     1.065358,
+     1.24173,
+     1.654747,
+     2.568186,
+     3.688799
+    ]
+   },
+   "source": "prior-b6-windows-DESKTOP-4DR19JU.json resampled to 4"
+  }
+ },
+ "smoke": false
+}

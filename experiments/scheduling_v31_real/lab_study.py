@@ -40,7 +40,7 @@ PRIORS = HERE / "lab_models"
 RESULTS = HERE / "lab-results"
 CODE = {"01": "FIFO", "22": "MatrixElasticCores", "33": "MixRollout", "34": "PlannedOrder", "35": "PinnedPlan"}
 POLICY_SETS = ["01-22-33-34", "01-22-33", "01-22", "01-33", "01-34", "01-33-34",
-               "01-22-33-34-35", "01-33-34-35", "01-33-35", "01-34-35", "01-35"]
+               "01-22-33-34-35", "01-22-33-35", "01-33-34-35", "01-33-35", "01-34-35", "01-35"]
 LABEL = {v: k for k, v in CODE.items()}
 SMOKE_CONFIGS = {"cp5000", "cp25000", "rf420", "rf1050", "m832x275", "m960x245"}
 MASTER = 738612049
