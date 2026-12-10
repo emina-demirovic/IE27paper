@@ -6,6 +6,7 @@ using Coordinator.Data;
 using Coordinator.Raft;
 using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -106,8 +107,15 @@ builder.Services.AddHostedService<
 builder.Services.AddSingleton<
     RaftElectionService>();
 
-builder.Services.AddSingleton<WorkerRegistry>();
+// Lab runs under full CPU load can delay heartbeats; Coordinator:WorkerOnlineTimeout widens the window.
+builder.Services.AddSingleton(_ => new WorkerRegistry(
+    builder.Configuration.GetValue<TimeSpan?>("Coordinator:WorkerOnlineTimeout") ?? TimeSpan.FromSeconds(15)));
 builder.Services.AddSingleton<HostResourceRegistry>();
+// Cluster batches (policies FIFO, 22 and 33 across hosts). Test hosts may register
+// their own IPendingExperimentPolicy, which then takes precedence.
+builder.Services.AddSingleton<Coordinator.Scheduling.ClusterScheduler>();
+builder.Services.TryAddSingleton<IPendingExperimentPolicy>(
+    provider => provider.GetRequiredService<Coordinator.Scheduling.ClusterScheduler>());
 builder.Services.AddSingleton<ExperimentRegistry>();
 builder.Services.AddSingleton<CoordinatorCommandProcessor>();
 
