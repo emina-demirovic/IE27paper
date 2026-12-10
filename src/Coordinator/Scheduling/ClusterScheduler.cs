@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Coordinator.Scheduling;
 
-public sealed record ClusterTask(string Name, int Arrival, string Algorithm, double KMs);
+// Host: the computer a PinnedPlan task must run on (policy 35); null for every other policy.
+public sealed record ClusterTask(string Name, int Arrival, string Algorithm, double KMs, string? Host = null);
 
 public sealed record ClusterHost(string HostId, int Workers, int MatrixSlots,
     [property: JsonIgnore] Dictionary<string, double[]>? Model);
@@ -21,13 +22,15 @@ public sealed record ClusterDecision(int Seq, double AtSeconds, string WorkerId,
 //   MatrixElasticCores  policy 22 per host: matrices up to the host's base slots (balanced
 //                       longest-first order), otherwise the longest other task; no CPU gate
 //   MixRollout          policy 33: one-step rollout over the 22 rule, simulating every host
+//   PinnedPlan          policy 35: lab_study.py plans a host and an order for every task; a
+//                       worker takes the first pending task planned for its own host
 // Without an active batch the coordinator keeps its normal priority/FIFO order.
 public sealed class ClusterScheduler(
     IDbContextFactory<CoordinatorDbContext> dbContextFactory,
     WorkerRegistry workerRegistry,
     ILogger<ClusterScheduler> logger) : IPendingExperimentPolicy
 {
-    public static readonly string[] Policies = ["FIFO", "MatrixElasticCores", "MixRollout"];
+    public static readonly string[] Policies = ["FIFO", "MatrixElasticCores", "MixRollout", "PinnedPlan"];
 
     private readonly Lock _gate = new();
     private Batch? _batch;
@@ -108,6 +111,15 @@ public sealed class ClusterScheduler(
             }
             return new ClusterHost(g.Key, g.Count(), CoreMatrixSlots(g.Count()), model);
         }).ToArray();
+        if (policy == "PinnedPlan")
+        {
+            var known = hosts.Select(h => h.HostId).ToHashSet(StringComparer.Ordinal);
+            if (tasks.FirstOrDefault(t => t.Host is null || !known.Contains(t.Host)) is { } lost)
+                throw new ArgumentException(
+                    $"PinnedPlan: task '{lost.Name}' is planned for host '{lost.Host}', which has no online workers.");
+        }
+        else if (tasks.Any(t => t.Host is not null))
+            throw new ArgumentException("Only the PinnedPlan policy takes a host per task.");
         var batch = new Batch
         {
             Id = Guid.NewGuid(),
@@ -187,6 +199,12 @@ public sealed class ClusterScheduler(
                 return null;
             if (batch.Policy == "FIFO")
                 return candidates[candidates.Keys.Min()];
+            if (batch.Policy == "PinnedPlan")
+            {
+                // Arrival order is the planned order; a host with nothing left keeps its workers idle.
+                var mine = candidates.Keys.Where(a => batch.Tasks[a].Host == hostId).ToArray();
+                return mine.Length == 0 ? null : candidates[mine.Min()];
+            }
             int host = Array.FindIndex(batch.Hosts, h => h.HostId == hostId);
             var rollout = batch.Rollout;
             var queue = rollout.NewPending(candidates.Keys);

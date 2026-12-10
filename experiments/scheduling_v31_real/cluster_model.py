@@ -246,23 +246,44 @@ def resample(curve, workers):
 
 # --------------------------------------------------------------------------- plan (policy 34)
 
-def simulate_order(tasks, hosts, rank):
+def simulate_order(tasks, hosts, rank, assigned=None):
     """Makespan when every free worker takes the pending task with the lowest rank.
 
     hosts: [(host_id, workers, model)] in the order the coordinator visits them (it walks
     online workers by WorkerId, '<host>-wNN', so hosts sorted by name). Matches the fluid
     model of Cluster: a task progresses at 1 / (K * s_hF(m)) and m counts matrices on h.
+    With a list `assigned`, assigned[i] is set to the index of the host task i ran on.
     """
     pending = sorted(range(len(tasks)), key=lambda i: rank[i])
-    position = 0
+    return _simulate(tasks, hosts, [pending] * len(hosts), shared=True, assigned=assigned)
+
+
+def simulate_pinned(tasks, hosts, host_of, rank, busy=None):
+    """Makespan when task i may run only on host host_of[i] (an index into hosts) and a free
+    worker of host h takes h's pending task with the lowest rank (policy 35). With a list
+    `busy`, busy[h] is set to the worker-seconds host h spends running tasks."""
+    queues = [[] for _ in hosts]
+    for i in sorted(range(len(tasks)), key=lambda i: rank[i]):
+        queues[host_of[i]].append(i)
+    return _simulate(tasks, hosts, queues, shared=False, busy=busy)
+
+
+def _simulate(tasks, hosts, queues, shared, assigned=None, busy=None):
+    """Fluid simulation. shared=True: queues[0] is one queue for all hosts, visited in host
+    order; otherwise queues[h] is host h's own queue."""
+    position = [0] * (1 if shared else len(hosts))
     running = [dict() for _ in hosts]
     is_matrix = [t["Algorithm"] == MATRIX for t in tasks]
     now = 0.0
     while True:
         for h, (_, workers, _) in enumerate(hosts):
-            while len(running[h]) < workers and position < len(pending):
-                running[h][pending[position]] = 1.0
-                position += 1
+            q = 0 if shared else h
+            queue = queues[h]
+            while len(running[h]) < workers and position[q] < len(queue):
+                running[h][queue[position[q]]] = 1.0
+                if assigned is not None:
+                    assigned[queue[position[q]]] = h
+                position[q] += 1
         cost, step = {}, math.inf
         for h, (_, _, model) in enumerate(hosts):
             m = sum(is_matrix[i] for i in running[h])
@@ -272,6 +293,9 @@ def simulate_order(tasks, hosts, rank):
         if step == math.inf:
             return now
         now += step
+        if busy is not None:
+            for h in range(len(hosts)):
+                busy[h] += len(running[h]) * step
         for h in range(len(hosts)):
             for i in list(running[h]):
                 running[h][i] -= step / cost[i]
@@ -313,6 +337,96 @@ def plan_order(tasks, hosts, seconds=10.0, seed=0):
         if trial <= value:
             value, order = trial, candidate
     return [tasks[i]["ArrivalIndex"] for i in order], value, evaluations
+
+
+# --------------------------------------------------------------------------- plan with hosts (policy 35)
+
+def efficiency_assignment(tasks, hosts):
+    """Greedy start for policy 35: longest task first, each to the host where the batch would
+    end soonest, judged by that host's speed for the task's family.
+
+    A host's speed for family F is K * s_hF at a typical load: the middle of its curve. The
+    host's estimated end is max(work assigned / workers, its longest single task), so a big
+    matrix goes where it runs fastest unless that host is already full.
+    """
+    speed = [{f: c[len(c) // 2] for f, c in model.items()} for _, _, model in hosts]
+    load = [0.0] * len(hosts)
+    longest = [0.0] * len(hosts)
+    host_of = [0] * len(tasks)
+
+    def end(h, seconds):
+        return max((load[h] + seconds) / hosts[h][1], longest[h], seconds)
+
+    for i in sorted(range(len(tasks)), key=lambda i: (-tasks[i]["K"], tasks[i]["ArrivalIndex"])):
+        seconds = [tasks[i]["K"] / 1000 * speed[h][tasks[i]["Algorithm"]] for h in range(len(hosts))]
+        best = min(range(len(hosts)), key=lambda h: (end(h, seconds[h]), h))
+        host_of[i] = best
+        load[best] += seconds[best]
+        longest[best] = max(longest[best], seconds[best])
+    return host_of
+
+
+def plan_pinned(tasks, hosts, seconds=10.0, seed=0):
+    """Policy 35: a host and an order for every task, planned before the batch is released.
+
+    Unlike policy 34, the coordinator then gives a task only to a worker of its planned
+    host, so small timing differences cannot send a big task to a slower computer. Starts
+    from the best of: the efficiency assignment above, and the hosts that arrival order or
+    longest-first would reach in the simulator. Then local search for `seconds`: move a task
+    to another host, swap the hosts of two tasks, or swap/move two tasks in the order;
+    a change is kept when the simulated makespan is not worse. Ties go to the plan with the
+    lower highest load per worker (busy worker-seconds / workers), so equal makespans do not
+    drift into piling work on one computer, which a wrong K would hurt more.
+    Returns ({ArrivalIndex: host_id}, ArrivalIndex values in planned order, predicted
+    makespan, number of simulated plans).
+    """
+    import random
+    import time
+    rng = random.Random(seed)
+    n, k = len(tasks), len(hosts)
+    lpt = sorted(range(n), key=lambda i: (-tasks[i]["K"], tasks[i]["ArrivalIndex"]))
+    starts = [(efficiency_assignment(tasks, hosts), lpt)]
+    for order in (sorted(range(n), key=lambda i: tasks[i]["ArrivalIndex"]), lpt):
+        assigned = [0] * n
+        simulate_order(tasks, hosts, {i: r for r, i in enumerate(order)}, assigned)
+        starts.append((assigned, order))
+    def objective(host_of, order):
+        busy = [0.0] * k
+        makespan = simulate_pinned(tasks, hosts, host_of, {i: r for r, i in enumerate(order)}, busy)
+        return makespan, max(b / hosts[h][1] for h, b in enumerate(busy))
+
+    evaluations, best = 0, None
+    for host_of, order in starts:
+        value = objective(host_of, order)
+        evaluations += 1
+        if best is None or value < best[0]:
+            best = (value, list(host_of), list(order))
+    value, host_of, order = best
+    deadline = time.monotonic() + seconds
+    while n > 1 and time.monotonic() < deadline:
+        new_hosts, new_order = host_of, order
+        move = rng.random()
+        i, j = rng.randrange(n), rng.randrange(n)
+        if move < 0.4 and k > 1:
+            new_hosts = list(host_of)
+            new_hosts[i] = (host_of[i] + rng.randrange(1, k)) % k
+        elif move < 0.6:
+            if host_of[i] == host_of[j]:
+                continue
+            new_hosts = list(host_of)
+            new_hosts[i], new_hosts[j] = host_of[j], host_of[i]
+        else:
+            new_order = list(order)
+            if rng.random() < 0.5:
+                new_order[i], new_order[j] = new_order[j], new_order[i]
+            else:
+                new_order.insert(j, new_order.pop(i))
+        trial = objective(new_hosts, new_order)
+        evaluations += 1
+        if trial <= value:
+            value, host_of, order = trial, new_hosts, new_order
+    plan_hosts = {tasks[i]["ArrivalIndex"]: hosts[host_of[i]][0] for i in range(n)}
+    return plan_hosts, [tasks[i]["ArrivalIndex"] for i in order], value[0], evaluations
 
 
 # --------------------------------------------------------------------------- bound

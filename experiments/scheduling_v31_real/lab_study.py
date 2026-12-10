@@ -1,9 +1,11 @@
-"""Paired FIFO (01) / policy 22 / policy 33 / policy 34 study on several computers.
+"""Paired FIFO (01) / policy 22 / policy 33 / policy 34 / policy 35 study on several computers.
 
 The coordinator runs FIFO, 22 and 33 itself (src/Coordinator/Scheduling); this script
 submits one batch per policy run, waits, checks the results and writes the tables.
 Policy 34 (planned order) is planned here, right before its batch: a local search in the
 fluid simulator orders the whole batch, and the batch is submitted as FIFO in that order.
+Policy 35 (pinned plan) is planned here as well, but picks a computer for every task too:
+the coordinator gives a task only to a worker of its planned computer.
 
   python lab_study.py hosts  --url http://COORDINATOR:5031
   python lab_study.py smoke  --url http://COORDINATOR:5031
@@ -36,8 +38,9 @@ TEMPLATE = HERE / "expanded-cartpole/matrix-next-group-23-first10-b10-p1/r01.jso
 REFERENCES = HERE / "expanded-cartpole"
 PRIORS = HERE / "lab_models"
 RESULTS = HERE / "lab-results"
-CODE = {"01": "FIFO", "22": "MatrixElasticCores", "33": "MixRollout", "34": "PlannedOrder"}
-POLICY_SETS = ["01-22-33-34", "01-22-33", "01-22", "01-33", "01-34", "01-33-34"]
+CODE = {"01": "FIFO", "22": "MatrixElasticCores", "33": "MixRollout", "34": "PlannedOrder", "35": "PinnedPlan"}
+POLICY_SETS = ["01-22-33-34", "01-22-33", "01-22", "01-33", "01-34", "01-33-34",
+               "01-22-33-34-35", "01-33-34-35", "01-33-35", "01-34-35", "01-35"]
 LABEL = {v: k for k, v in CODE.items()}
 SMOKE_CONFIGS = {"cp5000", "cp25000", "rf420", "rf1050", "m832x275", "m960x245"}
 MASTER = 738612049
@@ -205,9 +208,22 @@ def run_batch(url, manifest, policy, models, timeout_s, quiet=False, plan_second
                     order=[j["TaskId"] for j in tasks])
         if not quiet:
             print(f"  plan: {evaluations} orders in {plan['seconds']:.1f} s, predicted {predicted:.1f} s", flush=True)
+    elif policy == "PinnedPlan":
+        hosts = [(h, models[h]["workers"], models[h]["model"]) for h in sorted(models)]
+        began = time.time()
+        host_of, order, predicted, evaluations = cluster_model.plan_pinned(tasks, hosts, plan_seconds)
+        rank = {a: k for k, a in enumerate(order)}
+        tasks = [dict(j, Host=host_of[j["ArrivalIndex"]]) for j in sorted(tasks, key=lambda j: rank[j["ArrivalIndex"]])]
+        plan = dict(seconds=round(time.time() - began, 3), predicted_s=round(predicted, 3), evaluations=evaluations,
+                    order=[j["TaskId"] for j in tasks], hosts={j["TaskId"]: j["Host"] for j in tasks})
+        if not quiet:
+            per_host = {h: sum(j["Host"] == h for j in tasks) for h, _, _ in hosts}
+            print(f"  plan: {evaluations} plans in {plan['seconds']:.1f} s, predicted {predicted:.1f} s, "
+                  f"tasks per computer {per_host}", flush=True)
     body = dict(policy="FIFO" if policy == "PlannedOrder" else policy,
                 tasks=[dict(name=j["TaskId"], algorithm=j["Algorithm"], environment=j["Environment"],
-                            seed=j["Seed"], maxSteps=j["MaxSteps"], kMs=j["K"], timeoutSeconds=900) for j in tasks])
+                            seed=j["Seed"], maxSteps=j["MaxSteps"], kMs=j["K"], timeoutSeconds=900,
+                            **({"host": j["Host"]} if "Host" in j else {})) for j in tasks])
     if policy == "MixRollout":
         body["models"] = {h: m["model"] for h, m in models.items()}
     started = time.time()
@@ -223,7 +239,7 @@ def run_batch(url, manifest, policy, models, timeout_s, quiet=False, plan_second
             if not quiet:
                 print(" " * 60, end="\r")
             if plan:
-                state = dict(state, policy=policy, submitted_as="FIFO", plan=plan)
+                state = dict(state, policy=policy, submitted_as=body["policy"], plan=plan)
             return state
         if time.time() - started > timeout_s:
             raise SystemExit(f"Batch did not finish within {timeout_s} s; inspect the coordinator, then run abort.")
@@ -241,6 +257,10 @@ def validate(state, manifest, models, refs, check_all):
     tasks = state["tasks"]
     if len(tasks) != len(manifest):
         raise SystemExit("The batch lost tasks.")
+    if "hosts" in state.get("plan", {}):
+        moved = [t["name"] for t in tasks if t["hostId"] != state["plan"]["hosts"][t["name"]]]
+        if moved:
+            raise SystemExit(f"Policy 35: {len(moved)} tasks ran on another computer than planned, e.g. {moved[:3]}")
     bad = [t["name"] for t in tasks if t["status"] != "Completed" or t["attempt"] != 1]
     if bad:
         raise SystemExit(f"Not every task completed on its first attempt: {bad[:5]} "
@@ -320,7 +340,7 @@ def summarize(study):
                                      plan_s=data.get("plan", {}).get("seconds", ""),
                                      plan_predicted_s=data.get("plan", {}).get("predicted_s", "")))
                 if "plan" in data:
-                    row["plan34_s"] = data["plan"]["seconds"]
+                    row[f"plan{LABEL[policy]}_s"] = data["plan"]["seconds"]
             if manifest_path.stem == "r00" or len(times) != len(policies):
                 continue
             fifo = times["FIFO"]
@@ -333,6 +353,10 @@ def summarize(study):
                 row["saved_33_vs_22_s"] = round(times["MatrixElasticCores"] - times["MixRollout"], 3)
             if "MixRollout" in times and "PlannedOrder" in times:
                 row["saved_34_vs_33_s"] = round(times["MixRollout"] - times["PlannedOrder"], 3)
+            if "PlannedOrder" in times and "PinnedPlan" in times:
+                row["saved_35_vs_34_s"] = round(times["PlannedOrder"] - times["PinnedPlan"], 3)
+            if "MixRollout" in times and "PinnedPlan" in times:
+                row["saved_35_vs_33_s"] = round(times["MixRollout"] - times["PinnedPlan"], 3)
             b = bound(manifest, bound_models, meta["hosts"]) if bound_models else None
             if b:
                 row["bound_s"] = round(b, 3)
@@ -503,7 +527,7 @@ def main():
         if name in ("smoke", "run"):
             p.add_argument("--policies", choices=POLICY_SETS, default="01-22-33-34")
             p.add_argument("--plan-seconds", type=float, default=10.0,
-                           help="policy 34: seconds of local search before each of its batches")
+                           help="policies 34 and 35: seconds of local search before each of their batches")
             p.add_argument("--models", help="fitted-models.json or a prior; default: lab_models/ by worker count")
             p.add_argument("--seed", type=int, default=MASTER)
             p.add_argument("--batch-timeout", type=int, default=3 * 3600)

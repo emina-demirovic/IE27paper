@@ -72,7 +72,7 @@ public sealed class WorkerRegistry
         return _workers.Values
             .Where(worker =>
                 now - worker.LastHeartbeatAtUtc <= OnlineTimeout)
-            .OrderBy(worker => worker.WorkerId)
+            .OrderBy(worker => worker.WorkerId, StringComparer.Ordinal)
             .Select(worker => new WorkerStatusResponse
             {
                 WorkerId = worker.WorkerId,
@@ -91,7 +91,7 @@ public sealed class WorkerRegistry
         return _workers.Values
             .Where(worker =>
                 now - worker.LastHeartbeatAtUtc <= OnlineTimeout)
-            .OrderBy(worker => worker.WorkerId)
+            .OrderBy(worker => worker.WorkerId, StringComparer.Ordinal)
             .Select(worker => new WorkerStatusResponse
             {
                 WorkerId = worker.WorkerId,
@@ -116,7 +116,7 @@ public sealed class WorkerRegistry
                 LastHeartbeatAtUtc = worker.LastHeartbeatAtUtc,
                 IsOnline = now - worker.LastHeartbeatAtUtc <= OnlineTimeout
             })
-            .OrderBy(worker => worker.WorkerId)
+            .OrderBy(worker => worker.WorkerId, StringComparer.Ordinal)
             .ToArray();
     }
 

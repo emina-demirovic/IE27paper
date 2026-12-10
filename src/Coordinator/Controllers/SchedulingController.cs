@@ -19,6 +19,8 @@ public sealed class ClusterTaskRequest
     public int MaxSteps { get; set; }
     public int TimeoutSeconds { get; set; } = 900;
     public double KMs { get; set; }
+    // Policy 35 (PinnedPlan) only: the computer this task must run on.
+    public string? Host { get; set; }
 }
 
 public sealed class ClusterBatchRequest
@@ -65,7 +67,7 @@ public sealed class SchedulingController(
                                    string.IsNullOrWhiteSpace(t.Environment) || t.MaxSteps <= 0 ||
                                    t.TimeoutSeconds is < 1 or > 86400))
             return BadRequest("Every task needs a name, algorithm, environment, positive MaxSteps and a valid timeout.");
-        var tasks = request.Tasks.Select((t, i) => new ClusterTask(t.Name, i, t.Algorithm, t.KMs)).ToArray();
+        var tasks = request.Tasks.Select((t, i) => new ClusterTask(t.Name, i, t.Algorithm, t.KMs, t.Host)).ToArray();
         ClusterScheduler.Batch batch;
         try
         {
